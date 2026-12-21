@@ -110,6 +110,7 @@ def test_empty():
         "at":        [ (t_s, "at", button_at[ buttons[ 0 ] ], True) ],
         "is_open":   [ ],
         "is_stable": [ ],
+        "is_organized": [ ],
     }
     t_ordered: List[ int ] = [ t_s, ]
     t_unordered: List[ int ] = [ t_0, t_1, t_e ]
@@ -117,6 +118,7 @@ def test_empty():
         "at":        [ ],
         "is_open":   [ ],
         "is_stable": [ ],
+        "is_organized": [ ],
     }
 
     domain_objects: Dict[ str, Collection ] = {
@@ -222,6 +224,7 @@ def test_button():
         "at":        [ (t_s, "at", button_at[ buttons[ 0 ] ], True) ],
         "is_open":   [ ],
         "is_stable": [ ],
+        "is_organized": [ ],
     }
     t_ordered: List[ int ] = [ t_s, ]
     t_unordered: List[ int ] = [ t_0, t_1, t_e ]
@@ -229,6 +232,7 @@ def test_button():
         "at":        [ ],
         "is_open":   [ ],
         "is_stable": [ ],
+        "is_organized": [ ],
     }
 
     domain_objects: Dict[ str, Collection ] = {
@@ -335,6 +339,7 @@ def test_move():
         "at":        [ (t_s, "at", start_loc, True) ],
         "is_open":   [ ],
         "is_stable": [ ],
+        "is_organized": [ ],
     }
     t_ordered: List[ int ] = [ t_s, ]
     t_unordered: List[ int ] = [ t_e ]
@@ -342,6 +347,7 @@ def test_move():
         "at":        [ ],
         "is_open":   [ ],
         "is_stable": [ ],
+        "is_organized": [ ],
     }
 
     domain_objects: Dict[ str, Collection ] = {
@@ -452,6 +458,7 @@ def test_simple_navigate():
         "at":        [ (t_s, "at", start_loc, True) ],
         "is_open":   [ ],
         "is_stable": [ ],
+        "is_organized": [ ],
     }
     t_ordered: List[ int ] = [ t_s, ]
     t_unordered: List[ int ] = [ t_e ]
@@ -459,6 +466,7 @@ def test_simple_navigate():
         "at":        [ ],
         "is_open":   [ ],
         "is_stable": [ ],
+        "is_organized": [ ],
     }
 
     domain_objects: Dict[ str, Collection ] = {
@@ -566,6 +574,7 @@ def test_stabilize():
         "at":        [ (t_s, "at", start_loc, True) ],
         "is_open":   [ ],
         "is_stable": [ ],
+        "is_organized": [ ],
     }
     t_ordered: List[ int ] = [ t_s, ]
     t_unordered: List[ int ] = [ t_e ]
@@ -573,6 +582,7 @@ def test_stabilize():
         "at":        [ ],
         "is_open":   [ ],
         "is_stable": [ ],
+        "is_organized": [ ],
     }
 
     domain_objects: Dict[ str, Collection ] = {
@@ -684,6 +694,7 @@ def test_long_navigate():
         "at":        [ (t_s, "at", start_loc, True) ],
         "is_open":   [ ],
         "is_stable": [ ],
+        "is_organized": [ ],
     }
     t_ordered: List[ int ] = [ t_s, ]
     t_unordered: List[ int ] = [ t_e ]
@@ -691,6 +702,7 @@ def test_long_navigate():
         "at":        [ ],
         "is_open":   [ ],
         "is_stable": [ ],
+        "is_organized": [ ],
     }
 
     domain_objects: Dict[ str, Collection ] = {
@@ -800,6 +812,7 @@ def test_move_and_stabilize():
         "at":        [ (t_s, "at", start_loc, True) ],
         "is_open":   [ ],
         "is_stable": [ ],
+        "is_organized": [ ],
     }
     t_ordered: List[ int ] = [ t_s, ]
     t_unordered: List[ int ] = [ t_e ]
@@ -807,6 +820,7 @@ def test_move_and_stabilize():
         "at":        [ ],
         "is_open":   [ ],
         "is_stable": [ ],
+        "is_organized": [ ],
     }
 
     domain_objects: Dict[ str, Collection ] = {
@@ -917,6 +931,7 @@ def test_button_navigate():
         "at":        [ (t_s, "at", start_loc, True) ],
         "is_open":   [ ],
         "is_stable": [ ],
+        "is_organized": [ ],
     }
     t_ordered: List[ int ] = [ t_s, ]
     t_unordered: List[ int ] = [ t_e ]
@@ -924,6 +939,7 @@ def test_button_navigate():
         "at":        [ ],
         "is_open":   [ ],
         "is_stable": [ ],
+        "is_organized": [ ],
     }
 
     domain_objects: Dict[ str, Collection ] = {
@@ -1042,6 +1058,7 @@ def test_button_patient():
         "at":        [ (t_s, "at", start_loc, True) ],
         "is_open":   [ ],
         "is_stable": [ ],
+        "is_organized": [ ],
     }
     t_ordered: List[ int ] = [ t_s, ]
     t_unordered: List[ int ] = [ t_e ]
@@ -1049,6 +1066,7 @@ def test_button_patient():
         "at":        [ ],
         "is_open":   [ ],
         "is_stable": [ ],
+        "is_organized": [ ],
     }
 
     domain_objects: Dict[ str, Collection ] = {
@@ -1080,19 +1098,403 @@ def test_multi_patient():
     patients = [ Patient( x ) for x in [ "Blue", "Purple", "Pink" ] ]
     locations = [ Location( x ) for x in range( 9 ) ]
     start_loc = locations[ 6 ]
-    goal_patient_0 = patients[ 0 ]
-    goal_patient_1 = patients[ 2 ]
     connections = OrderedSet(
             [
                 (locations[ 0 ], locations[ 1 ]), (locations[ 1 ], locations[ 0 ]),
                 (locations[ 0 ], locations[ 3 ]), (locations[ 3 ], locations[ 0 ]),
                 (locations[ 1 ], locations[ 2 ]), (locations[ 2 ], locations[ 1 ]),
-                # (locations[ 1 ], locations[ 4 ]), (locations[ 4 ], locations[ 1 ]),
+                (locations[ 1 ], locations[ 4 ]), (locations[ 4 ], locations[ 1 ]),
+                (locations[ 2 ], locations[ 5 ]), (locations[ 5 ], locations[ 2 ]),
+                (locations[ 3 ], locations[ 6 ]), (locations[ 6 ], locations[ 3 ]),
+                (locations[ 4 ], locations[ 7 ]), (locations[ 7 ], locations[ 4 ]),
+                (locations[ 5 ], locations[ 8 ]), (locations[ 8 ], locations[ 5 ]),
+                (locations[ 7 ], locations[ 8 ]), (locations[ 8 ], locations[ 7 ]),
+            ],
+    )
+    buttons = [ Button( x ) for x in [
+        "Green",
+        "Red",
+        "Orange",
+    ] ]
+    button_at = {
+        buttons[ 0 ]: locations[ 3 ],
+        buttons[ 1 ]: locations[ 1 ],
+        buttons[ 2 ]: locations[ 5 ],
+    }
+    is_gated = { k: False for k in connections }
+    gated_connections = [
+        # (locations[ 4 ], locations[ 7 ]), (locations[ 7 ], locations[ 4 ]),
+        # (locations[ 7 ], locations[ 8 ]), (locations[ 8 ], locations[ 7 ]),
+        # (locations[ 1 ], locations[ 4 ]), (locations[ 4 ], locations[ 1 ]),
+    ]
+    for connection in gated_connections:
+        is_gated[ connection ] = True
+
+    patient_stabilization_limit = {
+        patients[ 0 ]: 20,
+        patients[ 1 ]: 17,
+        patients[ 2 ]: 12,
+    }
+    opened_by = dict()
+    # opens = { k: [ ] for k in buttons }
+    for i in range( len( gated_connections ) ):
+        connection = gated_connections[ i ]
+        button = buttons[ i // 2 ]
+        opened_by[ connection ] = button
+
+    open_time = {
+        buttons[ 0 ]: 11,
+        buttons[ 1 ]: 11,
+        buttons[ 2 ]: 8,
+    }
+
+    patient_at = {
+        patients[ 0 ]: locations[ 0 ],
+        patients[ 1 ]: locations[ 4 ],
+        patients[ 2 ]: locations[ 8 ],
+    }
+    rigid_relations = ButtonMazeRigidRelations(
+            button_at, connections, is_gated,
+            patient_stabilization_limit, opened_by, open_time, patient_at, )
+
+    stn: TemporalNetwork = TemporalNetwork(
+            t_min=0,
+            t_max=max( patient_stabilization_limit.values() ),
+    )
+
+    t_s, t_e = stn.get_n_new_time_point_labels( 2 )
+    stn.add_temporal_constraints_from(
+            [
+                (t_e, "<=", t_s, max( patient_stabilization_limit.values() )),
+                (t_e, ">", t_s, 0),
+            ],
+    )
+
+    goal_lst: List[ TemporalGoal | MoveCall | StabilizeCall | PressButtonCall ] = [
+        (t_e, "is_organized", True)
+    ]
+    changes: Dict[ str, List[ ObjectVarChange ] ] = {
+        "at":        [ (t_s, "at", start_loc, True) ],
+        "is_open":   [ ],
+        "is_stable": [ ],
+        "is_organized": [ ],
+    }
+    t_ordered: List[ int ] = [ t_s, ]
+    t_unordered: List[ int ] = [ t_e, ]
+    persistences: Dict[ str, List[ ObjectVarPersistence ] ] = {
+        "at":        [ ],
+        "is_open":   [ ],
+        "is_stable": [ ],
+        "is_organized": [ ],
+    }
+
+    domain_objects: Dict[ str, Collection ] = {
+        "locations":   locations,
+        "connections": connections,
+        "patients":    patients,
+        "buttons":     buttons,
+    }
+    reference_chronicle, value_chronicle = make_button_maze_chronicle_pair(
+            t_ordered,
+            t_unordered,
+            changes,
+            persistences,
+            stn,
+            domain_objects,
+            rigid_relations,
+    )
+    planner = IPyHOP( temporal_methods_instance, temporal_actions_instance, verbose=3 )
+    sol_plan = planner.plan(
+            reference_chronicle, goal_lst, methods=temporal_methods_instance,
+            actions=temporal_actions_instance,
+            value_chronicle=value_chronicle,
+    )
+    assert sol_plan == [
+        ('move', (0, 1), 6, 3),
+        ('move', (1, 2), 3, 0),
+        ('move', (2, 3), 0, 1),
+        ('move', (3, 4), 1, 2),
+        ('move', (4, 5), 2, 5),
+        ('move', (5, 6), 5, 8),
+        ('stabilize', (6, 7), 'Pink'),
+        ('move', (7, 8), 8, 7),
+        ('move', (8, 9), 7, 4),
+        ('stabilize', (9, 10), 'Purple'),
+        ('move', (10, 11), 4, 1),
+        ('move', (11, 12), 1, 0),
+        ('stabilize', (12, 13), 'Blue'),
+    ]
+
+
+# multiple patient with button
+def test_button_one_patient():
+    patients = [ Patient( x ) for x in [
+        # "Blue",
+        "Purple",
+        # "Pink"
+    ] ]
+    locations = [ Location( x ) for x in range( 9 ) ]
+    start_loc = locations[ 6 ]
+    connections = OrderedSet(
+            [
+                (locations[ 0 ], locations[ 1 ]), (locations[ 1 ], locations[ 0 ]),
+                (locations[ 0 ], locations[ 3 ]), (locations[ 3 ], locations[ 0 ]),
+                (locations[ 1 ], locations[ 2 ]), (locations[ 2 ], locations[ 1 ]),
+                (locations[ 1 ], locations[ 4 ]), (locations[ 4 ], locations[ 1 ]),
                 (locations[ 2 ], locations[ 5 ]), (locations[ 5 ], locations[ 2 ]),
                 (locations[ 3 ], locations[ 6 ]), (locations[ 6 ], locations[ 3 ]),
                 # (locations[ 4 ], locations[ 7 ]), (locations[ 7 ], locations[ 4 ]),
                 (locations[ 5 ], locations[ 8 ]), (locations[ 8 ], locations[ 5 ]),
                 # (locations[ 7 ], locations[ 8 ]), (locations[ 8 ], locations[ 7 ]),
+            ],
+    )
+    buttons = [ Button( x ) for x in [
+        # "Green",
+        # "Red",
+        "Orange",
+    ] ]
+    button_at = {
+        # buttons[ 0 ]: locations[ 3 ],
+        # buttons[ 1 ]: locations[ 1 ],
+        buttons[ 0 ]: locations[ 5 ],
+    }
+    is_gated = { k: False for k in connections }
+    gated_connections = [
+        # (locations[ 4 ], locations[ 7 ]), (locations[ 7 ], locations[ 4 ]),
+        # (locations[ 7 ], locations[ 8 ]), (locations[ 8 ], locations[ 7 ]),
+        (locations[ 1 ], locations[ 4 ]), (locations[ 4 ], locations[ 1 ]),
+    ]
+    for connection in gated_connections:
+        is_gated[ connection ] = True
+
+    patient_stabilization_limit = {
+        # patients[ 0 ]: 20,
+        patients[ 0 ]: 17,
+        # patients[ 2 ]: 12,
+    }
+    opened_by = dict()
+    # opens = { k: [ ] for k in buttons }
+    for i in range( len( gated_connections ) ):
+        connection = gated_connections[ i ]
+        button = buttons[ i // 2 ]
+        opened_by[ connection ] = button
+
+    open_time = {
+        # buttons[ 0 ]: 11,
+        # buttons[ 1 ]: 11,
+        buttons[ 0 ]: 8,
+    }
+
+    patient_at = {
+        # patients[ 0 ]: locations[ 0 ],
+        patients[ 0 ]: locations[ 4 ],
+        # patients[ 2 ]: locations[ 8 ],
+    }
+    rigid_relations = ButtonMazeRigidRelations(
+            button_at, connections, is_gated,
+            patient_stabilization_limit, opened_by, open_time, patient_at, )
+
+    stn: TemporalNetwork = TemporalNetwork(
+            t_min=0,
+            t_max=max( patient_stabilization_limit.values() ) + max( open_time.values() ),
+    )
+
+    t_s, t_e = stn.get_n_new_time_point_labels( 2 )
+    stn.add_temporal_constraints_from(
+            [
+                (t_e, "<=", t_s, stn.t_max - stn.t_min),
+                (t_e, ">", t_s, 0),
+            ],
+    )
+
+    goal_lst: List[ TemporalGoal | MoveCall | StabilizeCall | PressButtonCall ] = [
+        (t_e, "is_organized", True),
+    ]
+    changes: Dict[ str, List[ ObjectVarChange ] ] = {
+        "at":           [ (t_s, "at", start_loc, True) ],
+        "is_open":      [ ],
+        "is_stable":    [ ],
+        "is_organized": [ ],
+    }
+    t_ordered: List[ int ] = [ t_s, ]
+    t_unordered: List[ int ] = [ t_e, ]
+    persistences: Dict[ str, List[ ObjectVarPersistence ] ] = {
+        "at":           [ ],
+        "is_open":      [ ],
+        "is_stable":    [ ],
+        "is_organized": [ ],
+    }
+
+    domain_objects: Dict[ str, Collection ] = {
+        "locations":   locations,
+        "connections": connections,
+        "patients":    patients,
+        "buttons":     buttons,
+    }
+    reference_chronicle, value_chronicle = make_button_maze_chronicle_pair(
+            t_ordered,
+            t_unordered,
+            changes,
+            persistences,
+            stn,
+            domain_objects,
+            rigid_relations,
+    )
+    planner = IPyHOP( temporal_methods_instance, temporal_actions_instance, verbose=3 )
+    sol_plan = planner.plan(
+            reference_chronicle, goal_lst, methods=temporal_methods_instance,
+            actions=temporal_actions_instance,
+            value_chronicle=value_chronicle,
+    )
+    print( sol_plan )
+    assert sol_plan != [ ]
+
+# multiple patient with button
+def test_button_two_patient():
+    patients = [ Patient( x ) for x in [
+        "Blue",
+        "Purple",
+        # "Pink"
+    ] ]
+    locations = [ Location( x ) for x in range( 9 ) ]
+    start_loc = locations[ 6 ]
+    connections = OrderedSet(
+            [
+                (locations[ 0 ], locations[ 1 ]), (locations[ 1 ], locations[ 0 ]),
+                (locations[ 0 ], locations[ 3 ]), (locations[ 3 ], locations[ 0 ]),
+                (locations[ 1 ], locations[ 2 ]), (locations[ 2 ], locations[ 1 ]),
+                (locations[ 1 ], locations[ 4 ]), (locations[ 4 ], locations[ 1 ]),
+                (locations[ 2 ], locations[ 5 ]), (locations[ 5 ], locations[ 2 ]),
+                (locations[ 3 ], locations[ 6 ]), (locations[ 6 ], locations[ 3 ]),
+                # (locations[ 4 ], locations[ 7 ]), (locations[ 7 ], locations[ 4 ]),
+                (locations[ 5 ], locations[ 8 ]), (locations[ 8 ], locations[ 5 ]),
+                # (locations[ 7 ], locations[ 8 ]), (locations[ 8 ], locations[ 7 ]),
+            ],
+    )
+    buttons = [ Button( x ) for x in [
+        # "Green",
+        # "Red",
+        "Orange",
+    ] ]
+    button_at = {
+        # buttons[ 0 ]: locations[ 3 ],
+        # buttons[ 1 ]: locations[ 1 ],
+        buttons[ 0 ]: locations[ 5 ],
+    }
+    is_gated = { k: False for k in connections }
+    gated_connections = [
+        # (locations[ 4 ], locations[ 7 ]), (locations[ 7 ], locations[ 4 ]),
+        # (locations[ 7 ], locations[ 8 ]), (locations[ 8 ], locations[ 7 ]),
+        (locations[ 1 ], locations[ 4 ]), (locations[ 4 ], locations[ 1 ]),
+    ]
+    for connection in gated_connections:
+        is_gated[ connection ] = True
+
+    patient_stabilization_limit = {
+        patients[ 0 ]: 20,
+        patients[ 1 ]: 17,
+        # patients[ 2 ]: 12,
+    }
+    opened_by = dict()
+    # opens = { k: [ ] for k in buttons }
+    for i in range( len( gated_connections ) ):
+        connection = gated_connections[ i ]
+        button = buttons[ i // 2 ]
+        opened_by[ connection ] = button
+
+    open_time = {
+        # buttons[ 0 ]: 11,
+        # buttons[ 1 ]: 11,
+        buttons[ 0 ]: 8,
+    }
+
+    patient_at = {
+        patients[ 0 ]: locations[ 0 ],
+        patients[ 1 ]: locations[ 4 ],
+        # patients[ 2 ]: locations[ 8 ],
+    }
+    rigid_relations = ButtonMazeRigidRelations(
+            button_at, connections, is_gated,
+            patient_stabilization_limit, opened_by, open_time, patient_at, )
+
+    stn: TemporalNetwork = TemporalNetwork(
+            t_min=0,
+            t_max=max( patient_stabilization_limit.values() ) + max( open_time.values() ),
+    )
+
+    t_s, t_e = stn.get_n_new_time_point_labels( 2 )
+    stn.add_temporal_constraints_from(
+            [
+                (t_e, "<=", t_s, stn.t_max - stn.t_min),
+                (t_e, ">", t_s, 0),
+            ],
+    )
+
+    goal_lst: List[ TemporalGoal | MoveCall | StabilizeCall | PressButtonCall ] = [
+        (t_e, "is_organized", True),
+    ]
+    changes: Dict[ str, List[ ObjectVarChange ] ] = {
+        "at":           [ (t_s, "at", start_loc, True) ],
+        "is_open":      [ ],
+        "is_stable":    [ ],
+        "is_organized": [ ],
+    }
+    t_ordered: List[ int ] = [ t_s, ]
+    t_unordered: List[ int ] = [ t_e, ]
+    persistences: Dict[ str, List[ ObjectVarPersistence ] ] = {
+        "at":           [ ],
+        "is_open":      [ ],
+        "is_stable":    [ ],
+        "is_organized": [ ],
+    }
+
+    domain_objects: Dict[ str, Collection ] = {
+        "locations":   locations,
+        "connections": connections,
+        "patients":    patients,
+        "buttons":     buttons,
+    }
+    reference_chronicle, value_chronicle = make_button_maze_chronicle_pair(
+            t_ordered,
+            t_unordered,
+            changes,
+            persistences,
+            stn,
+            domain_objects,
+            rigid_relations,
+    )
+    planner = IPyHOP( temporal_methods_instance, temporal_actions_instance, verbose=3 )
+    sol_plan = planner.plan(
+            reference_chronicle, goal_lst, methods=temporal_methods_instance,
+            actions=temporal_actions_instance,
+            value_chronicle=value_chronicle,
+    )
+    print( sol_plan )
+    assert sol_plan != [ ]
+
+
+# ADD TEST FOR SINGLE PATIENT AND 2 BUTTONS
+
+# multiple patient with button
+def test_button_all_patient():
+    patients = [ Patient( x ) for x in [
+        "Blue",
+        "Purple",
+        "Pink",
+    ] ]
+    locations = [ Location( x ) for x in range( 9 ) ]
+    start_loc = locations[ 6 ]
+    connections = OrderedSet(
+            [
+                (locations[ 0 ], locations[ 1 ]), (locations[ 1 ], locations[ 0 ]),
+                (locations[ 0 ], locations[ 3 ]), (locations[ 3 ], locations[ 0 ]),
+                (locations[ 1 ], locations[ 2 ]), (locations[ 2 ], locations[ 1 ]),
+                (locations[ 1 ], locations[ 4 ]), (locations[ 4 ], locations[ 1 ]),
+                (locations[ 2 ], locations[ 5 ]), (locations[ 5 ], locations[ 2 ]),
+                (locations[ 3 ], locations[ 6 ]), (locations[ 6 ], locations[ 3 ]),
+                (locations[ 4 ], locations[ 7 ]), (locations[ 7 ], locations[ 4 ]),
+                (locations[ 5 ], locations[ 8 ]), (locations[ 8 ], locations[ 5 ]),
+                (locations[ 7 ], locations[ 8 ]), (locations[ 8 ], locations[ 7 ]),
             ],
     )
     buttons = [ Button( x ) for x in [
@@ -1143,38 +1545,33 @@ def test_multi_patient():
 
     stn: TemporalNetwork = TemporalNetwork(
             t_min=0,
-            t_max=max( patient_stabilization_limit.values() ),
+            t_max=max( patient_stabilization_limit.values() ) + max( open_time.values() ),
     )
 
-    t_s, t_p0, t_p1 = stn.get_n_new_time_point_labels( 3 )
+    t_s, t_e = stn.get_n_new_time_point_labels( 2 )
     stn.add_temporal_constraints_from(
             [
-                (t_p0, ">", t_s, 0),
-                (t_p1, ">", t_s, 0),
-                (t_p0, "<=", t_s, patient_stabilization_limit[ goal_patient_0 ]),
-                (t_p1, "<=", t_s, patient_stabilization_limit[ goal_patient_1 ]),
-                # (t_p1, ">", t_p0, 0),
+                (t_e, "<=", t_s, stn.t_max - stn.t_min),
+                (t_e, ">", t_s, 0),
             ],
     )
 
     goal_lst: List[ TemporalGoal | MoveCall | StabilizeCall | PressButtonCall ] = [
-        (t_p0, "is_stable", goal_patient_0, True),
-        (t_p1, "is_stable", goal_patient_1, True),
+        (t_e, "is_organized", True),
     ]
     changes: Dict[ str, List[ ObjectVarChange ] ] = {
-        "at":        [ (t_s, "at", start_loc, True) ],
-        "is_open":   [ ],
-        "is_stable": [ ],
+        "at":           [ (t_s, "at", start_loc, True) ],
+        "is_open":      [ ],
+        "is_stable":    [ ],
+        "is_organized": [ ],
     }
     t_ordered: List[ int ] = [ t_s, ]
-    t_unordered: List[ int ] = [
-        t_p0,
-        t_p1,
-    ]
+    t_unordered: List[ int ] = [ t_e, ]
     persistences: Dict[ str, List[ ObjectVarPersistence ] ] = {
-        "at":        [ ],
-        "is_open":   [ ],
-        "is_stable": [ ],
+        "at":           [ ],
+        "is_open":      [ ],
+        "is_stable":    [ ],
+        "is_organized": [ ],
     }
 
     domain_objects: Dict[ str, Collection ] = {
@@ -1198,137 +1595,7 @@ def test_multi_patient():
             actions=temporal_actions_instance,
             value_chronicle=value_chronicle,
     )
-    print( sol_plan )
-
-
-# multiple patient with button
-def test_button_multi_patient():
-    patients = [ Patient( x ) for x in [ "Blue", "Purple", "Pink" ] ]
-    locations = [ Location( x ) for x in range( 9 ) ]
-    start_loc = locations[ 8 ]
-    goal_patient_0 = patients[ 1 ]
-    goal_patient_1 = patients[ 0 ]
-    connections = OrderedSet(
-            [
-                (locations[ 0 ], locations[ 1 ]), (locations[ 1 ], locations[ 0 ]),
-                (locations[ 0 ], locations[ 3 ]), (locations[ 3 ], locations[ 0 ]),
-                (locations[ 1 ], locations[ 2 ]), (locations[ 2 ], locations[ 1 ]),
-                (locations[ 1 ], locations[ 4 ]), (locations[ 4 ], locations[ 1 ]),
-                (locations[ 2 ], locations[ 5 ]), (locations[ 5 ], locations[ 2 ]),
-                (locations[ 3 ], locations[ 6 ]), (locations[ 6 ], locations[ 3 ]),
-                # (locations[ 4 ], locations[ 7 ]), (locations[ 7 ], locations[ 4 ]),
-                (locations[ 5 ], locations[ 8 ]), (locations[ 8 ], locations[ 5 ]),
-                # (locations[ 7 ], locations[ 8 ]), (locations[ 8 ], locations[ 7 ]),
-            ],
-    )
-    buttons = [ Button( x ) for x in [
-        "Green",
-        "Red",
-        "Orange",
-    ] ]
-    button_at = {
-        buttons[ 0 ]: locations[ 3 ],
-        buttons[ 1 ]: locations[ 1 ],
-        buttons[ 2 ]: locations[ 5 ],
-    }
-    is_gated = { k: False for k in connections }
-    gated_connections = [
-        (locations[ 4 ], locations[ 7 ]), (locations[ 7 ], locations[ 4 ]),
-        (locations[ 7 ], locations[ 8 ]), (locations[ 8 ], locations[ 7 ]),
-        (locations[ 1 ], locations[ 4 ]), (locations[ 4 ], locations[ 1 ]),
-    ]
-    for connection in gated_connections:
-        is_gated[ connection ] = True
-
-    patient_stabilization_limit = {
-        patients[ 0 ]: 20,
-        patients[ 1 ]: 17,
-        patients[ 2 ]: 12,
-    }
-    opened_by = dict()
-    # opens = { k: [ ] for k in buttons }
-    for i in range( len( gated_connections ) ):
-        connection = gated_connections[ i ]
-        button = buttons[ i // 2 ]
-        opened_by[ connection ] = button
-
-    open_time = {
-        # buttons[ 0 ]: 11,
-        # buttons[ 1 ]: 11,
-        buttons[ 2 ]: 8,
-    }
-
-    patient_at = {
-        patients[ 0 ]: locations[ 0 ],
-        patients[ 1 ]: locations[ 4 ],
-        patients[ 2 ]: locations[ 8 ],
-    }
-    rigid_relations = ButtonMazeRigidRelations(
-            button_at, connections, is_gated,
-            patient_stabilization_limit, opened_by, open_time, patient_at, )
-
-    stn: TemporalNetwork = TemporalNetwork(
-            t_min=0,
-            t_max=max(
-                    patient_stabilization_limit[ goal_patient_0 ], patient_stabilization_limit[ goal_patient_1 ],
-            ) +
-                  open_time[ buttons[ 2 ] ],
-    )
-
-    t_s, t_p0, t_p1 = stn.get_n_new_time_point_labels( 3 )
-    stn.add_temporal_constraints_from(
-            [
-                (t_p0, ">", t_s, 0),
-                (t_p1, ">", t_s, 0),
-                (t_p0, "<=", t_s, patient_stabilization_limit[ goal_patient_0 ]),
-                (t_p1, "<=", t_s, patient_stabilization_limit[ goal_patient_1 ]),
-                # (t_p1, ">", t_p0, 0),
-            ],
-    )
-
-    goal_lst: List[ TemporalGoal | MoveCall | StabilizeCall | PressButtonCall ] = [
-        # (t_p0, "is_stable", goal_patient_0, True),
-        (t_p0, "at", patient_at[ goal_patient_0 ], True),
-        # (t_p1, "is_stable", goal_patient_1, True),
-        (t_p1, "at", patient_at[ goal_patient_1 ], True),
-    ]
-    changes: Dict[ str, List[ ObjectVarChange ] ] = {
-        "at":        [ (t_s, "at", start_loc, True) ],
-        "is_open":   [ ],
-        "is_stable": [ ],
-    }
-    t_ordered: List[ int ] = [ t_s, ]
-    t_unordered: List[ int ] = [
-        t_p0,
-        t_p1,
-    ]
-    persistences: Dict[ str, List[ ObjectVarPersistence ] ] = {
-        "at":        [ ],
-        "is_open":   [ ],
-        "is_stable": [ ],
-    }
-
-    domain_objects: Dict[ str, Collection ] = {
-        "locations":   locations,
-        "connections": connections,
-        "patients":    patients,
-        "buttons":     buttons,
-    }
-    reference_chronicle, value_chronicle = make_button_maze_chronicle_pair(
-            t_ordered,
-            t_unordered,
-            changes,
-            persistences,
-            stn,
-            domain_objects,
-            rigid_relations,
-    )
-    planner = IPyHOP( temporal_methods_instance, temporal_actions_instance, verbose=3 )
-    sol_plan = planner.plan(
-            reference_chronicle, goal_lst, methods=temporal_methods_instance,
-            actions=temporal_actions_instance,
-            value_chronicle=value_chronicle,
-    )
+    assert sol_plan != [ ]
     print( sol_plan )
 
 """

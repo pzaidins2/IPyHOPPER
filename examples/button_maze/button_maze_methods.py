@@ -2,6 +2,7 @@
 """
 File Description: methods for temporal variant of blocksworld domain. Actions have duration and may be concurrent
 """
+from itertools import permutations
 from typing import Iterator, List, Optional, Tuple
 
 import networkx as nx
@@ -21,6 +22,7 @@ temporal_methods_instance = TemporalMethods()
 
 AtGoal = Tuple[ int, str, Location, bool ]
 StabilizeGoal = Tuple[ int, str, Patient, bool ]
+OrganizedGoal = Tuple[ int, str, bool ]
 
 
 # helper functions for finding valid paths between two points in button maze
@@ -89,6 +91,84 @@ def path_planning_helper(start_loc, end_loc, ):
 #                     method_output: TemporalMethodOutput = (restoration_tup, subgoal_lst)  # type: ignore
 #                     yield method_output
 #                     # break
+
+# identify all patients that are unstable, make appropriate goals, constrain and order is_stable goals
+def tgm_organize_stabilization_goals(
+        reference_chronicle: ButtonMazeReferenceChronicle, value_chronicle: ButtonMazeValueChronicle,
+        temporal_goal: OrganizedGoal,
+) -> Iterator[ TemporalMethodOutput ]:
+    t_start: int = reference_chronicle.t_ordered[ 0 ]
+    t_end: int = temporal_goal[ 0 ]
+    patient_stabilization_limit = value_chronicle.rigid_relations.patient_stabilization_limit
+    # identify patients that need help
+    patient_lst: List[ Patient ] = [ *value_chronicle.domain_objects[ "patients" ] ]
+    unstable_patient_lst: List[ Patient ] = [ ]
+    for i in range( len( patient_lst ) ):
+        patient: Patient = patient_lst[ i ]
+        if CI.verify_object_assertion_list(
+                reference_chronicle,
+                value_chronicle,
+                [ (t_start, "is_stable", patient, False), ],
+        ):
+            unstable_patient_lst.append( patient )
+    # make an is_stable goal for each patient in need
+    is_stable_time_point_lst = CI.get_n_new_time_point_labels( value_chronicle, len( unstable_patient_lst ) )
+    subgoal_lst: List[ StabilizeGoal ] = [
+        (tp, "is_stable", patient, True) for patient, tp in zip( unstable_patient_lst, is_stable_time_point_lst )
+    ]
+    # patients remain stable after being stabilized
+    persistence_assertion_lst: List[ ObjectVarPersistence ] = [
+        (tp, t_end, "is_stable", patient, True) for patient, tp in zip( unstable_patient_lst, is_stable_time_point_lst )
+    ]
+    # constrain patient is_stable goals to meet deadline for each patient
+    proto_temporal_constraint_lst: List[ TemporalConstraint ] = [
+        (tp, "<=", t_start, patient_stabilization_limit[ patient ]) for patient, tp in
+        zip( unstable_patient_lst, is_stable_time_point_lst )
+    ]
+
+    # attempt all possible ordering of patients
+    permuted_ordering = [ *permutations( range( len( unstable_patient_lst ) ) ) ]
+    permuted_ordering.sort(
+            key=lambda x: sum(
+                    [ patient_stabilization_limit[ unstable_patient_lst[ x[ i ] ] ] > patient_stabilization_limit[
+                        unstable_patient_lst[ x[ i + 1 ] ] ] for i in
+                        range( len( x ) - 1 ) ],
+            ),
+    )
+    for ordering in permuted_ordering:
+        temporal_constraint_lst: List[ TemporalConstraint ] = [ *proto_temporal_constraint_lst ]
+        # order the patient time points
+        for i in range( len( ordering ) ):
+            index_0: int = ordering[ i ]
+            tp_0: int = is_stable_time_point_lst[ index_0 ]
+            if i < len( ordering ) - 1:
+                index_1: int = ordering[ i + 1 ]
+                tp_1: int = is_stable_time_point_lst[ index_1 ]
+                temporal_constraint_lst.append(
+                        (tp_0, "<", tp_1, 0),
+                )
+            else:
+                temporal_constraint_lst.append(
+                        (tp_0, "==", t_end, 0),
+                )
+
+        # change assertions
+        change_assertion_lst: List[ ObjectVarChange ] = [ temporal_goal ]
+
+        # initialize rollback data structures
+        temporal_restoration_tup: TemporalRestorationTuple = ([ ], [ ], [ ])
+        change_update_dict = { }
+        persistence_update_dict = { }
+        new_reference_chronicle = reference_chronicle.copy()
+        if CI.update_chronicle(
+                new_reference_chronicle, value_chronicle, change_assertion_lst, persistence_assertion_lst,
+                temporal_constraint_lst, temporal_restoration_tup=temporal_restoration_tup,
+                change_update_dict=change_update_dict, persistence_update_dict=persistence_update_dict,
+        ):
+            restoration_tup: RestorationTuple = (new_reference_chronicle, temporal_restoration_tup)
+            method_output: TemporalMethodOutput = (restoration_tup, subgoal_lst)  # type: ignore
+            yield method_output
+            # break
 
 
 # navigate recursive call no buttons
@@ -594,6 +674,10 @@ temporal_methods_instance.declare_temporal_goal_methods(
 temporal_methods_instance.declare_temporal_goal_methods(
         "is_stable", [ tgm_base_stabilize, tgm_navigate_and_stabilize ],  # type: ignore
 )
+
+temporal_methods_instance.declare_temporal_goal_methods(
+        "is_organized", [ tgm_organize_stabilization_goals ],
+)  # type: ignore
 # ******************************************    Demo / Test Routine         ****************************************** #
 if __name__ == '__main__':
     raise NotImplementedError( "Test run / Demo routine for Temporal Blocks World not implemented." )

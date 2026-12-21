@@ -515,7 +515,7 @@ class IPyHOP(object):
         need_new_curr_node = False
         while True:
             _iter += 1
-            assert _iter < 10000
+            assert _iter < 1000
             # if every node in tree is closed, then planning has completed successfully
             if (sol_tree.nodes[ root_node_id ][ 'status' ] == 'O' or all(
                     [ sol_tree.nodes[ node_id ][ 'status' ] == 'C' for node_id in
@@ -966,7 +966,11 @@ class IPyHOP(object):
                                             elif subgoal[ 0 ] in self.actions.action_dict:
                                                 tps = [ *subgoal[ 1 ], ]
                                             else:
-                                                raise (ValueError( "Unsupported node in subgoals: " + str( subgoal ) ))
+                                                raise (ValueError(
+                                                        "Unsupported node in subgoals of " + str(
+                                                                curr_node_info,
+                                                        ) + ": " + str( subgoal ),
+                                                ))
                                             for tp in tps:
                                                 if all(
                                                         [
@@ -1108,8 +1112,7 @@ class IPyHOP(object):
                 ):
                     # initialize rollback data structures
                     temporal_restoration_tup: TemporalRestorationTuple = ([ ], [ ], [ ])
-                    change_update_dict = { }
-                    persistence_update_dict = { }
+                    persistence_update_dict = dict()
                     # add change assertion equivalent to goal as guard against clobbering
                     # attempt chronicle update
                     change_update_dict = dict()
@@ -1128,12 +1131,13 @@ class IPyHOP(object):
             else:
                 state_var, arg, desired_val = self.sol_tree.nodes[ parent_node_id ][ 'info' ]
                 if self.state.__dict__[ state_var ][ arg ] == desired_val:
-                    curr_node[ 'status' ] = "C"
+
                     success_flag = True
                     new_state = self.state.copy()
             # on success change reference chronicle (state) and close node
             parent_node_info = self.sol_tree.nodes[ parent_node_id ][ 'info' ]
             if success_flag:
+                curr_node[ 'status' ] = "C"
                 if verbose > 2:
                     print( 'Iteration {}, Goal {} Verification successful.'.format( _iter, str( parent_node_info ) ) )
                 curr_node[ 'status' ] = "C"
@@ -1645,7 +1649,7 @@ class IPyHOP(object):
                 # print( [ *prev_node[ "state" ].t_unordered ] )
 
             self.state = prev_node[ 'state' ].copy()
-            # prev_node[ "state" ] = None
+            prev_node[ "state" ] = None
         else:
             # reset current node to state at creation
             curr_node = sol_tree.nodes[ curr_node_id ]
