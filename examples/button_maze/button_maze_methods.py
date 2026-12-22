@@ -3,7 +3,7 @@
 File Description: methods for temporal variant of blocksworld domain. Actions have duration and may be concurrent
 """
 from itertools import permutations
-from typing import Iterator, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
 
 import networkx as nx
 
@@ -171,6 +171,75 @@ def tgm_organize_stabilization_goals(
             # break
 
 
+# whether every patient still waiting could be stabilized in time if the agent were at loc, elapsed time units from now
+# relaxed problem: a gate stays open once its button is pressed, so False means there is no way to meet every deadline
+def can_meet_deadlines(
+        reference_chronicle: ButtonMazeReferenceChronicle, value_chronicle: ButtonMazeValueChronicle,
+        loc: Location, elapsed: int,
+) -> bool:
+    rigid_relations = value_chronicle.rigid_relations
+    temporal_network: TemporalNetwork = value_chronicle.temporal_network
+    t_now: int = reference_chronicle.t_ordered[ -1 ]
+    changes = { k: v[ :reference_chronicle.changes[ k ] ] for k, v in value_chronicle.changes.items() }
+    persistences = { k: v[ :reference_chronicle.persistences[ k ] ] for k, v in value_chronicle.persistences.items() }
+
+    already_stable = { x[ 2 ] for x in changes[ "is_stable" ] if x[ -1 ] }
+    # time point each waiting patient must be stable by, and the most time that could be left until then
+    due: Dict[ Patient, int ] = { }
+    for t_stable, _, _, patient, bool_val in persistences[ "is_stable" ]:
+        if bool_val and patient not in already_stable:
+            due.setdefault( patient, t_stable )
+    time_left: Dict[ Patient, int ] = { }
+    for patient, t_stable in due.items():
+        offset_bounds = temporal_network.get_offset_bounds( t_now, t_stable )
+        time_left[ patient ] = temporal_network.t_max - temporal_network.t_min if offset_bounds is None else \
+            offset_bounds[ 1 ]
+    maybe_open = { x[ 2 ] for x in changes[ "is_open" ] if x[ -1 ] }
+    # a gate opens one time unit after its button press starts, so a gate due to open by t_now + 1 has had its button
+    # pressed already, for anything later the agent still has to go to the button
+    maybe_open |= {
+        x[ 3 ] for x in persistences[ "is_open" ]
+        if x[ -1 ] and temporal_network.is_strictly_less_than_or_equal( x[ 0 ], t_now, offset=1 )
+    }
+
+    def search(curr_loc, time, remaining, pressed) -> bool:
+        if not remaining:
+            return True
+        # even with every gate open, no patient may be out of reach
+        lower_bound = rigid_relations.shortest_path_lengths[ curr_loc ]
+        if any(
+                time + lower_bound.get( rigid_relations.patient_at[ x ], float( "inf" ) ) + 1 > time_left[ x ]
+                for x in remaining
+        ):
+            return False
+        # travel times using only connections that could be open
+        passable = nx.DiGraph()
+        passable.add_node( curr_loc )
+        passable.add_edges_from(
+                x for x in rigid_relations.connection_graph.edges
+                if not rigid_relations.is_gated[ x ] or x in maybe_open or rigid_relations.opened_by[ x ] in pressed
+        )
+        distance = nx.single_source_shortest_path_length( passable, curr_loc )
+        for patient in remaining:
+            others = remaining - { patient }
+            # respect any order already imposed on the patients
+            if any( temporal_network.is_strictly_less_than( due[ x ], due[ patient ] ) for x in others ):
+                continue
+            # stabilizing takes one time unit
+            patient_loc = rigid_relations.patient_at[ patient ]
+            t_done = time + distance.get( patient_loc, float( "inf" ) ) + 1
+            if t_done <= time_left[ patient ] and search( patient_loc, t_done, others, pressed ):
+                return True
+        for button in rigid_relations.opens:
+            button_loc = rigid_relations.button_at[ button ]
+            if button not in pressed and button_loc in distance:
+                if search( button_loc, time + distance[ button_loc ], remaining, pressed | { button } ):
+                    return True
+        return False
+
+    return search( loc, elapsed, frozenset( due ), frozenset() )
+
+
 # navigate recursive call no buttons
 def tgm_navigate_base(
         reference_chronicle: ButtonMazeReferenceChronicle, value_chronicle: ButtonMazeValueChronicle,
@@ -281,7 +350,10 @@ def tgm_navigate_base(
         for i in range( len( valid_path_lst ) ):
             chosen_path: List[ Location ] = valid_path_lst[ i ]
             next_loc: Location = chosen_path[ 1 ]
-            for use_safe in [ True, False ]:
+            # don't make a move that leaves some patient impossible to stabilize in time
+            if not can_meet_deadlines( reference_chronicle, value_chronicle, next_loc, 1 ):
+                continue
+            for use_safe in [ False ]:
                 temporal_constraint_lst: List[ TemporalConstraint ] = [ *valid_paths_temporal_constraint_lst_lst[ i ] ]
                 if use_safe:
                     temporal_constraint_lst += CI.get_safe_temporal_constraint_list(
@@ -291,10 +363,9 @@ def tgm_navigate_base(
                 # change assertions
                 change_assertion_lst: List[ ObjectVarChange ] = [ ]
                 # persistence assertions
-                # don't revisit start location until goal achieved
-                persistence_assertion_lst: List[ ObjectVarPersistence ] = [
-                    (t_move_end, t_e, "at", start_loc, False),
-                ]
+                # start location may be revisited, another goal can need a detour before this one is achieved
+                # each step is along a shortest path so this goal alone never causes a loop
+                persistence_assertion_lst: List[ ObjectVarPersistence ] = [ ]
                 # initialize rollback data structures
                 temporal_restoration_tup: TemporalRestorationTuple = ([ ], [ ], [ ])
                 change_update_dict = { }
@@ -439,6 +510,7 @@ def tgm_navigate_with_button(
                     # (t_move_end, "==", t_now, 1),
                     # button press must be between t_now (included) and t_end (excluded)
                     *[ (t_now, "<=", x, 0) for x in button_start_time_points ],
+                    *[ (x, "<", t_e, 0) for x in button_start_time_points ],
                     *[ (t_e, "<", x, 0) for x in gate_close_time_points ],
                     # gate opens
                     *[ (x[ 1 ], "==", x[ 0 ], 1) for x in zip( button_start_time_points, gate_open_time_points ) ],
@@ -483,7 +555,7 @@ def tgm_navigate_with_button(
             gate_open_time_points: List[ int ] = gate_open_time_points_lst_lst[ i ]
             gate_last_open_time_points: List[ int ] = gate_last_open_time_points_lst_lst[ i ]
             gate_close_time_points: List[ int ] = gate_close_time_points_lst_lst[ i ]
-            for use_safe in [ True, False ]:
+            for use_safe in [ False ]:
                 temporal_constraint_lst: List[ TemporalConstraint ] = [ *valid_paths_temporal_constraint_lst_lst[ i ] ]
                 at_button = [ (x[ 1 ], "at", x[ 0 ], True) for x in zip( button_loc_lst, button_start_time_points ) ]
                 if use_safe:
@@ -552,7 +624,7 @@ def tgm_base_stabilize(
                 (t_now, "at", patient_loc, True),
             ],
     ):
-        for use_safe in [ True, False ]:
+        for use_safe in [ False ]:
             # temporal constraints
             temporal_constraint_lst: List[ TemporalConstraint ] = [
                 (t_e, "==", t_now, 1),
@@ -627,16 +699,14 @@ def tgm_navigate_and_stabilize(
                 (t_a, ">", t_now, 0),
             ]
             if use_safe:
-                temporal_constraint_lst += CI.get_safe_temporal_constraint_list(
-                        (t_a, "at", patient_loc, True),
-                        reference_chronicle,
-                        value_chronicle,
+                # agent stays with the patient from t_a to t_e, keep that apart from stays with other patients
+                safe_constraint_lst = CI.get_safe_temporal_constraint_list(
+                        (t_a, "at", patient_loc, True), reference_chronicle, value_chronicle, end_time_point=t_e,
                 )
-                temporal_constraint_lst += CI.get_safe_temporal_constraint_list(
-                        (t_e, "at", patient_loc, True),
-                        reference_chronicle,
-                        value_chronicle,
-                )
+                # nothing to separate, identical to the attempt without
+                if safe_constraint_lst == [ ]:
+                    continue
+                temporal_constraint_lst += safe_constraint_lst
 
             # change assertions
             change_assertion_lst: List[ ObjectVarChange ] = [ ]

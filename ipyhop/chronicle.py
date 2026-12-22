@@ -253,7 +253,7 @@ class ChronicleInterface():
         # collect all change assertions that are relevant (same label and args )
         change_assertion_reference_idx: int = reference_chronicle.changes[ predicate_label ]
         change_assertion_lst: List[ ObjectVarChange ] = value_chronicle.changes[ predicate_label ][
-            :(change_assertion_reference_idx + 1) ]
+            :change_assertion_reference_idx ]
         # account for default False
         t_s = reference_chronicle.t_ordered[ 0 ]
         t_s_equal_time_points = filter(
@@ -481,7 +481,7 @@ class ChronicleInterface():
             change_assertion: ObjectVarChange = change_assertion_lst[ i ]
             # don't need reverse of pairs
             new_change_lst: List[ ObjectVarChange ] = change_assertion_lst[ (i + 1): ]
-            new_change_index: int = len( new_change_lst )
+            new_change_index: int = len( new_change_lst ) - 1
             safe_flag = check_change_existing_changes_safe(
                     change_assertion, new_change_lst, new_change_index, min_stn,
             )
@@ -494,14 +494,17 @@ class ChronicleInterface():
             predicate_label: str = obj_var_assertion[ 1 ]
             change_value_lst: List[ ObjectVarChange ] = change_value_dict[ predicate_label ]
             change_index: int = change_reference_dict[ predicate_label ]
-            safe_flag = check_change_existing_changes_safe( obj_var_assertion, change_value_lst, change_index, min_stn )
+            # reference chronicle stores lengths, safety checks take the last valid index
+            safe_flag = check_change_existing_changes_safe(
+                    obj_var_assertion, change_value_lst, change_index - 1, min_stn,
+            )
             if not safe_flag:
                 return False
             # change vs persistence
             persistence_value_lst: List[ ObjectVarPersistence ] = persistence_value_dict[ predicate_label ]
             persistence_index: int = persistence_reference_dict[ predicate_label ]
             safe_flag = check_change_persistences_safe(
-                    obj_var_assertion, persistence_value_lst, persistence_index,
+                    obj_var_assertion, persistence_value_lst, persistence_index - 1,
                     min_stn,
             )
             if not safe_flag:
@@ -555,7 +558,7 @@ class ChronicleInterface():
             # print( persistence_assertion )
             # don't need reverse of pairs
             new_persistence_lst: List[ ObjectVarPersistence ] = persistence_assertion_lst[ (i + 1): ]
-            new_persistence_index: int = len( new_persistence_lst )
+            new_persistence_index: int = len( new_persistence_lst ) - 1
             safe_flag = check_persistence_existing_persistences_safe(
                     persistence_assertion, new_persistence_lst, new_persistence_index, min_stn,
             )
@@ -567,27 +570,28 @@ class ChronicleInterface():
             predicate_label: str = persistence_assertion[ 2 ]
             change_value_lst: List[ ObjectVarChange ] = change_value_dict[ predicate_label ]
             change_index: int = change_reference_dict[ predicate_label ]
+            # reference chronicle stores lengths, safety checks take the last valid index
             safe_flag: bool = check_persistence_changes_safe(
-                    persistence_assertion, change_value_lst, change_index, min_stn,
+                    persistence_assertion, change_value_lst, change_index - 1, min_stn,
             )
 
             if not safe_flag:
                 print( "PERSISTENCE CHANGES UNSAFE" )
                 print( persistence_assertion )
-                print( change_value_lst[ :change_index + 1 ] )
+                print( change_value_lst[ :change_index ] )
 
                 return False
             # persistence vs persistence
             persistence_value_lst: List[ ObjectVarPersistence ] = persistence_value_dict[ predicate_label ]
             persistence_index: int = persistence_reference_dict[ predicate_label ]
             safe_flag: bool = check_persistence_existing_persistences_safe(
-                    persistence_assertion, persistence_value_lst, persistence_index,
+                    persistence_assertion, persistence_value_lst, persistence_index - 1,
                     min_stn,
             )
             if not safe_flag:
                 print( "PERSISTENCE CHANGES UNSAFE" )
                 print( persistence_assertion )
-                print( persistence_value_lst[ :persistence_index + 1 ] )
+                print( persistence_value_lst[ :persistence_index ] )
                 print( [ *min_stn.min_stn.edges.data() ] )
 
                 return False
@@ -746,60 +750,44 @@ class ChronicleInterface():
                 return False
         return True
 
-    # returns list of temporal constraints needed for a given change assertion to hold with the given chronicle pair
-    # for every change or persistence assertion that could contradict the given change assertion places the
-    # time point for the given assertion to occur strictly later
+    # returns list of temporal constraints that keep a given assertion clear of everything that contradicts it
+    # the assertion holds from its own time point through end_time_point (only its own time point if None)
+    # every contradicting change or persistence is placed strictly before the assertion, unless the assertion is
+    # already known to end no later than it does, in which case it is placed strictly after
+    # contradictions that cannot be separated are left for update_chronicle to reject
     def get_safe_temporal_constraint_list(
             self, new_assertion: ObjectVarChange,
             reference_chronicle: ReferenceChronicle, value_chronicle: ValueChronicle,
+            end_time_point: Union[ int, None ] = None,
     ) -> List[ TemporalConstraint ]:
-        # if indices [1:-1] match and index -1 is negated then a contradiction could occur
-        negated_generic_assertion: GenericObjectVarChange = (new_assertion[ 2:-1 ], not (new_assertion[ -1 ]))
-        # assertion timepoint
-        assertion_tp: int = new_assertion[ 0 ]
-        # get relevant change and persistence assertions
-        # changes
-        assertion_pred = new_assertion[ 1 ]
-        change_idx: int = reference_chronicle.changes[ assertion_pred ]
-        change_lst: List[ ObjectVarChange ] = value_chronicle.changes[ assertion_pred ][ :change_idx ]
-        # persistences
-        persistence_idx: int = reference_chronicle.persistences[ assertion_pred ]
-        persistence_lst: List[ ObjectVarPersistence ] = value_chronicle.persistences[ assertion_pred ][
-            :persistence_idx ]
-        # filter lists to matching negated generic assertion
-        filtered_change_lst: List[ ObjectVarChange ] = [
-            *filter( lambda x: x[ 2: ] == new_assertion[ 0 ], change_lst ),
-        ]
-        filtered_persistence_lst: List[ ObjectVarPersistence ] = [
-            *filter( lambda x: x[ 3: ] == new_assertion[ 0 ], change_lst ),
-        ]
-        # collect every change time point and end time point for persistences
-        time_point_ordered_set: OrderedSet[ int ] = OrderedSet( [ ] )
-        for change in filtered_change_lst:
-            tp: int = change[ 0 ]
-            time_point_ordered_set.add( tp )
-        for persistence in filtered_persistence_lst:
-            tp_s: int = persistence[ 0 ]
-            tp_e: int = persistence[ 1 ]
-            time_point_ordered_set.add( tp_s )
-        # for every time point in list must occur at different time than assertion to avoid contradiction
-        temporal_constraint_lst: List[ TemporalConstraint ] = [ ]
+        predicate: str = new_assertion[ 1 ]
+        # if args match and the bool is negated then a contradiction could occur
+        negated_generic_assertion: GenericObjectVarChange = (*new_assertion[ 2:-1 ], not new_assertion[ -1 ])
+        t_start: int = new_assertion[ 0 ]
+        t_end: int = t_start if end_time_point is None else end_time_point
+        t_now: int = reference_chronicle.t_ordered[ -1 ]
         temporal_network: TemporalNetwork = value_chronicle.temporal_network
-        # create separation condition
-        for tp in time_point_ordered_set:
-            # unavoidable contradiction is present
-            if temporal_network.is_strictly_equal( tp, assertion_tp ):
-                break
-            # don't add separation condition if already exists
-            if not (temporal_network.is_strictly_less_than( tp, assertion_tp ) or
-                    temporal_network.is_strictly_less_than( assertion_tp, tp )):
-                # if strictly greater than or equal, make strictly after
-                if temporal_network.is_strictly_less_than_or_equal( assertion_tp, tp ):
-                    temporal_constraint_lst.append( (assertion_tp, "<", tp, 0) )
-                # otherwise make strictly before
-                else:
-                    temporal_constraint_lst.append( (tp, "<", assertion_tp, 0) )
-
+        is_strictly_less_than = temporal_network.is_strictly_less_than
+        change_lst: List[ ObjectVarChange ] = value_chronicle.changes[ predicate ][
+            :reference_chronicle.changes[ predicate ] ]
+        persistence_lst: List[ ObjectVarPersistence ] = value_chronicle.persistences[ predicate ][
+            :reference_chronicle.persistences[ predicate ] ]
+        # intervals during which something contradicts the assertion
+        interval_set: OrderedSet[ Tuple[ int, int ] ] = OrderedSet(
+                [ (x[ 0 ], x[ 0 ]) for x in change_lst if x[ 2: ] == negated_generic_assertion ] +
+                [ (x[ 0 ], x[ 1 ]) for x in persistence_lst if x[ 3: ] == negated_generic_assertion ],
+        )
+        temporal_constraint_lst: List[ TemporalConstraint ] = [ ]
+        for other_start, other_end in interval_set:
+            # already separate, new assertions are never earlier than t_now
+            if (is_strictly_less_than( other_end, t_now ) or is_strictly_less_than( other_end, t_start ) or
+                    is_strictly_less_than( t_end, other_start )):
+                continue
+            if temporal_network.is_strictly_less_than_or_equal( t_end, other_end ):
+                if t_end != other_start:
+                    temporal_constraint_lst.append( (t_end, "<", other_start, 0) )
+            elif other_end != t_start:
+                temporal_constraint_lst.append( (other_end, "<", t_start, 0) )
         return temporal_constraint_lst
 
     # bulk insert elements into list overwriting and appending as needed

@@ -65,11 +65,9 @@ class TemporalNetwork:
 
     # returns True if tp_0 cannot be greater than or equal to tp_1
     def is_strictly_less_than(self, tp_0: int, tp_1: int, offset=0) -> bool:
+        # same time point: tp < tp + offset only when offset is positive
         if tp_0 == tp_1:
-            if offset >= 0:
-                return False
-            else:
-                return True
+            return offset > 0
         edge_01 = self.find_edge( tp_0, tp_1 )
         if edge_01 is None:
             return False
@@ -80,11 +78,9 @@ class TemporalNetwork:
 
     # returns True if tp_0 cannot be greater than tp_1
     def is_strictly_less_than_or_equal(self, tp_0: int, tp_1: int, offset=0) -> bool:
+        # same time point: tp <= tp + offset only when offset is non-negative
         if tp_0 == tp_1:
-            if offset > 0:
-                return False
-            else:
-                return True
+            return offset >= 0
         edge_01 = self.find_edge( tp_0, tp_1 )
         print( [ *self.min_stn.edges ] )
         print( edge_01 )
@@ -330,7 +326,7 @@ class TemporalNetwork:
                     "max_delta_t": -edge_dict_old["min_delta_t"]
                 }
             else:
-                edge_dict_new = deepcopy(edge_dict_old)
+                edge_dict_new = dict( edge_dict_old )
         else:
             return None
         return (node_0, node_1, edge_dict_new)

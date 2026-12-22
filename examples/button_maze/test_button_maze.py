@@ -967,11 +967,11 @@ def test_button_navigate():
         ('move', (0, 1), 6, 3),
         ('move', (1, 2), 3, 0),
         ('move', (2, 3), 0, 1),
-        ('move', (3, 4), 1, 2),
         ('press_button', (3, 4, 15, 16), 'Red'),
-        ('move', (4, 5), 2, 5),
-        ('move', (5, 6), 5, 8),
-        ('move', (6, 7), 8, 7),
+        ('move', (4, 5), 1, 2),
+        ('move', (5, 6), 2, 5),
+        ('move', (6, 7), 5, 8),
+        ('move', (7, 8), 8, 7),
     ]
 
 
@@ -1346,8 +1346,12 @@ def test_button_one_patient():
             actions=temporal_actions_instance,
             value_chronicle=value_chronicle,
     )
-    print( sol_plan )
-    assert sol_plan != [ ]
+    assert sol_plan == [
+        ('move', (0, 1), 6, 3), ('move', (1, 2), 3, 0), ('move', (2, 3), 0, 1), ('move', (3, 4), 1, 2),
+        ('move', (4, 5), 2, 5), ('press_button', (5, 6, 14, 15), 'Orange'), ('move', (6, 7), 5, 2),
+        ('move', (7, 8), 2, 1), ('move', (8, 9), 1, 4), ('stabilize', (9, 10), 'Purple'),
+    ]
+
 
 # multiple patient with button
 def test_button_two_patient():
@@ -1469,14 +1473,145 @@ def test_button_two_patient():
             actions=temporal_actions_instance,
             value_chronicle=value_chronicle,
     )
-    print( sol_plan )
-    assert sol_plan != [ ]
+    assert sol_plan == [
+        ('move', (0, 1), 6, 3), ('move', (1, 2), 3, 0), ('move', (2, 3), 0, 1), ('move', (3, 4), 1, 2),
+        ('move', (4, 5), 2, 5), ('press_button', (5, 6, 14, 15), 'Orange'), ('move', (6, 7), 5, 2),
+        ('move', (7, 8), 2, 1), ('move', (8, 9), 1, 4), ('stabilize', (9, 10), 'Purple'), ('move', (14, 15), 4, 1),
+        ('move', (15, 16), 1, 0), ('stabilize', (16, 17), 'Blue'),
+    ]
 
 
-# ADD TEST FOR SINGLE PATIENT AND 2 BUTTONS
+# multiple patient with 2 buttons
+def test_2_buttons_2_patients():
+    patients = [ Patient( x ) for x in [
+        # "Blue",
+        "Purple",
+        "Pink",
+    ] ]
+    locations = [ Location( x ) for x in range( 9 ) ]
+    start_loc = locations[ 6 ]
+    connections = OrderedSet(
+            [
+                (locations[ 0 ], locations[ 1 ]), (locations[ 1 ], locations[ 0 ]),
+                (locations[ 0 ], locations[ 3 ]), (locations[ 3 ], locations[ 0 ]),
+                (locations[ 1 ], locations[ 2 ]), (locations[ 2 ], locations[ 1 ]),
+                # (locations[ 1 ], locations[ 4 ]), (locations[ 4 ], locations[ 1 ]),
+                (locations[ 2 ], locations[ 5 ]), (locations[ 5 ], locations[ 2 ]),
+                (locations[ 3 ], locations[ 6 ]), (locations[ 6 ], locations[ 3 ]),
+                (locations[ 4 ], locations[ 7 ]), (locations[ 7 ], locations[ 4 ]),
+                (locations[ 5 ], locations[ 8 ]), (locations[ 8 ], locations[ 5 ]),
+                (locations[ 7 ], locations[ 8 ]), (locations[ 8 ], locations[ 7 ]),
+            ],
+    )
+    buttons = [ Button( x ) for x in [
+        "Green",
+        "Red",
+        # "Orange",
+    ] ]
+    button_at = {
+        buttons[ 0 ]: locations[ 3 ],
+        buttons[ 1 ]: locations[ 1 ],
+        # buttons[ 2 ]: locations[ 5 ],
+    }
+    is_gated = { k: False for k in connections }
+    gated_connections = [
+        (locations[ 4 ], locations[ 7 ]), (locations[ 7 ], locations[ 4 ]),
+        (locations[ 7 ], locations[ 8 ]), (locations[ 8 ], locations[ 7 ]),
+        # (locations[ 1 ], locations[ 4 ]), (locations[ 4 ], locations[ 1 ]),
+    ]
+    for connection in gated_connections:
+        is_gated[ connection ] = True
 
-# multiple patient with button
-def test_button_all_patient():
+    patient_stabilization_limit = {
+        # patients[ 0 ]: 20,
+        patients[ 0 ]: 17,
+        patients[ 1 ]: 12,
+    }
+    opened_by = dict()
+    # opens = { k: [ ] for k in buttons }
+    for i in range( len( gated_connections ) ):
+        connection = gated_connections[ i ]
+        button = buttons[ i // 2 ]
+        opened_by[ connection ] = button
+
+    open_time = {
+        buttons[ 0 ]: 11,
+        buttons[ 1 ]: 11,
+        # buttons[ 2 ]: 8,
+    }
+
+    patient_at = {
+        # patients[ 0 ]: locations[ 0 ],
+        patients[ 0 ]: locations[ 4 ],
+        patients[ 1 ]: locations[ 8 ],
+    }
+    rigid_relations = ButtonMazeRigidRelations(
+            button_at, connections, is_gated,
+            patient_stabilization_limit, opened_by, open_time, patient_at, )
+
+    stn: TemporalNetwork = TemporalNetwork(
+            t_min=0,
+            t_max=max( patient_stabilization_limit.values() ) + max( open_time.values() ),
+    )
+
+    t_s, t_e = stn.get_n_new_time_point_labels( 2 )
+    stn.add_temporal_constraints_from(
+            [
+                (t_e, "<=", t_s, stn.t_max - stn.t_min),
+                (t_e, ">", t_s, 0),
+            ],
+    )
+
+    goal_lst: List[ TemporalGoal | MoveCall | StabilizeCall | PressButtonCall ] = [
+        (t_e, "is_organized", True),
+    ]
+    changes: Dict[ str, List[ ObjectVarChange ] ] = {
+        "at":           [ (t_s, "at", start_loc, True) ],
+        "is_open":      [ ],
+        "is_stable":    [ ],
+        "is_organized": [ ],
+    }
+    t_ordered: List[ int ] = [ t_s, ]
+    t_unordered: List[ int ] = [ t_e, ]
+    persistences: Dict[ str, List[ ObjectVarPersistence ] ] = {
+        "at":           [ ],
+        "is_open":      [ ],
+        "is_stable":    [ ],
+        "is_organized": [ ],
+    }
+
+    domain_objects: Dict[ str, Collection ] = {
+        "locations":   locations,
+        "connections": connections,
+        "patients":    patients,
+        "buttons":     buttons,
+    }
+    reference_chronicle, value_chronicle = make_button_maze_chronicle_pair(
+            t_ordered,
+            t_unordered,
+            changes,
+            persistences,
+            stn,
+            domain_objects,
+            rigid_relations,
+    )
+    planner = IPyHOP( temporal_methods_instance, temporal_actions_instance, verbose=3 )
+    sol_plan = planner.plan(
+            reference_chronicle, goal_lst, methods=temporal_methods_instance,
+            actions=temporal_actions_instance,
+            value_chronicle=value_chronicle,
+    )
+    assert sol_plan == [
+        ('move', (0, 1), 6, 3), ('move', (1, 2), 3, 0), ('move', (2, 3), 0, 1), ('move', (3, 4), 1, 0),
+        ('press_button', (3, 4, 15, 16), 'Red'), ('move', (4, 5), 0, 3), ('press_button', (5, 6, 17, 18), 'Green'),
+        ('move', (6, 7), 3, 0), ('move', (7, 8), 0, 1), ('move', (8, 9), 1, 2), ('move', (9, 10), 2, 5),
+        ('move', (10, 11), 5, 8), ('stabilize', (11, 12), 'Pink'), ('move', (12, 13), 8, 7), ('move', (13, 14), 7, 4),
+        ('stabilize', (14, 15), 'Purple'),
+    ]
+
+
+# test full set up
+def test_all_buttons_all_patients():
     patients = [ Patient( x ) for x in [
         "Blue",
         "Purple",

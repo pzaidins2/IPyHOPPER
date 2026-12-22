@@ -27,3 +27,6 @@ temp??.*
 examples/dragons/domain/methods.py
 examples/dragons/domain/actions.py
 ipyhop/.idea/workspace.xml
+
+# ignore claude code files
+.claude/*

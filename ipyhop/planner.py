@@ -464,6 +464,17 @@ class IPyHOP(object):
                             sol_tree.nodes[ x[ 0 ] ][ "type" ] == "A" and is_strictly_equal( x[ 1 ], t_now )) else 1),
 
             )
+            # anything anchored at t_now has to be resolved at t_now, so it is a forced step and not a choice
+            # take these in the order effects, actions, goals, verifications, time points and consider nothing else
+            # if one cannot be resolved then no other ordering can help and the current state is a dead end
+            forced_rank = { "TSA": 0, "A": 1, "G": 2, "VG": 3, "TOC": 4 }
+            forced_lst = [ x for x in node_id_anchor_time_point_tup_lst if
+                temporal_network.is_strictly_equal( x[ 1 ], t_now ) ]
+            if forced_lst != [ ]:
+                first_type = min( (sol_tree.nodes[ x[ 0 ] ][ "type" ] for x in forced_lst), key=forced_rank.get )
+                forced_lst = [ x for x in forced_lst if sol_tree.nodes[ x[ 0 ] ][ "type" ] == first_type ]
+                # resolving one goal may be what makes another hold
+                node_id_anchor_time_point_tup_lst = forced_lst if first_type == "G" else forced_lst[ :1 ]
             print( "NEXT NODE CANDIDATES" )
             print( [ sol_tree.nodes[ x[ 0 ] ][ "info" ] for x in node_id_anchor_time_point_tup_lst ] )
 
@@ -604,7 +615,13 @@ class IPyHOP(object):
                             # print( "curr_node was " + str( curr_node_id ) )
                     else:
                         need_new_curr_node = False
+                # time points may have another separation condition left to try
+                elif curr_node[ "type" ] == "TOC" and curr_node[ "seperation_condition_lst" ] != [ ]:
+                    need_new_curr_node = False
                 else:
+                    if curr_node[ "type" ] == "TOC":
+                        # both separations tried here, later visits must be able to try both again
+                        curr_node[ "seperation_condition_lst" ] = [ *default_separation_condition_tup ]
                     need_new_curr_node = True
                     # print( "type was not in {G,T,M}" )
                     # print( "curr_node was " + str( curr_node_id ) )

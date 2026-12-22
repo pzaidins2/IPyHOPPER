@@ -272,7 +272,7 @@ def stabilize(
         persistence_assertion_lst: List[ ObjectVarPersistence ] = [
             (t_s, t_e, "at", patient_loc, True),
             (t_s, t_s, "is_stable", patient, False),
-            *[ (t_s, t_e, "at", False) for x in filter( lambda y: y != patient_loc, locations ) ],
+            *[ (t_s, t_e, "at", x, False) for x in filter( lambda y: y != patient_loc, locations ) ],
         ]
         # temporal assertions
 
