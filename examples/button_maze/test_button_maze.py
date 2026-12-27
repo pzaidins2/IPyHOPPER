@@ -269,6 +269,172 @@ def assert_valid_plan(
     assert_plan_executable( sol_plan, reference_chronicle, value_chronicle, current_time_point )
 
 
+# plans a trip from location 0 to goal_loc in a maze with one button, at location 0
+# parameters:
+#   connections: one-way connections of the maze
+#   gates: connections that are gated, the button opens all of them for 10 time units
+#   goal_loc: location to reach within 5 time units
+# returns: tuple of the planner after planning and its value chronicle
+# assumptions: the goal can be reached in time
+# limitations: no patients
+def plan_trip(connections: List, gates: List, goal_loc: int) -> Tuple[ IPyHOP, ButtonMazeValueChronicle ]:
+    locations = sorted( { x for connection in connections for x in connection } )
+    rigid_relations = ButtonMazeRigidRelations(
+            { "Red": 0 }, OrderedSet( connections ), { x: x in gates for x in connections }, { },
+            { x: "Red" for x in gates }, { "Red": 10 }, { },
+    )
+    stn: TemporalNetwork = TemporalNetwork( 0, 40 )
+    t_s, t_e = stn.get_n_new_time_point_labels( 2 )
+    stn.add_temporal_constraints_from( [ (t_e, ">", t_s, 0), (t_e, "<=", t_s, 5) ] )
+    reference_chronicle, value_chronicle = make_button_maze_chronicle_pair(
+            [ t_s ], [ t_e ],
+            {
+                "at": [ (t_s, "at", x, x == 0) for x in locations ],
+                "is_open": [ (t_s, "is_open", x, False) for x in gates ],
+                "is_stable": [ ],
+            },
+            { "at": [ ], "is_open": [ ], "is_stable": [ ] },
+            stn, { "locations": locations, "connections": connections, "patients": [ ], "buttons": [ "Red" ] },
+            rigid_relations,
+    )
+    planner = IPyHOP( temporal_methods_instance, temporal_actions_instance )
+    assert planner.plan( reference_chronicle, [ (t_e, "at", goal_loc, True) ], value_chronicle=value_chronicle )
+    return planner, value_chronicle
+
+
+# checks that the planner's data still fits together after the once-only part of plan_repair
+# parameters:
+#   planner: planner after plan_repair
+#   value_chronicle: its value chronicle
+#   current_time: time that was given to plan_repair
+# returns: nothing, raises AssertionError on the first problem found
+# assumptions: none
+# limitations: does not check that observations were applied correctly
+def assert_repair_consistent(planner: IPyHOP, value_chronicle: ButtonMazeValueChronicle, current_time: int):
+    stn: TemporalNetwork = value_chronicle.temporal_network
+    state = planner.state
+    # the kept constraints lead to the same times as before
+    remade_stn: TemporalNetwork = TemporalNetwork( stn.t_min, stn.t_max )
+    remade_stn.add_temporal_constraints_from( stn.constraint_lst )
+    assert planner.schedule_dict == stn.assign_values_to_time_points() == remade_stn.assign_values_to_time_points()
+    assert state.temporal_constraints == len( stn.constraint_lst ) == len( planner.constraint_node_ids )
+    # time points through now are in order, later ones still have to be placed
+    time_of = planner.schedule_dict
+    times = [ time_of[ x ] for x in state.t_ordered ]
+    assert times == sorted( times ) and times[ -1 ] == current_time
+    assert all( time_of[ x ] > current_time for x in state.t_unordered )
+    assert sorted( state.t_ordered + state.t_unordered ) == sorted( time_of )
+    # each has one TOC node, which is open if it still has to be placed
+    nodes = planner.sol_tree.nodes
+    toc_nodes = [ nodes[ x ] for x in nodes if nodes[ x ][ "type" ] == "TOC" ]
+    for status, time_points in (("C", state.t_ordered), ("O", state.t_unordered)):
+        assert sorted( x[ "info" ][ 1 ] for x in toc_nodes if x[ "status" ] == status ) == sorted( time_points )
+    # one node id for each assertion
+    for k, n in state.changes.items():
+        assert n == len( value_chronicle.changes[ k ] ) == len( planner.change_node_ids[ k ] )
+    for k, n in state.persistences.items():
+        assert n == len( value_chronicle.persistences[ k ] ) == len( planner.persistence_node_ids[ k ] )
+
+
+# one button opens two gates and only one of them is seen closed too early, the other must not be affected
+# parameters: none
+# returns: None
+# assumptions: none
+# limitations: none
+def test_plan_repair_two_gates():
+    gate_a, gate_b = (0, 1), (0, 2)
+    planner, value_chronicle = plan_trip( [ gate_a, (1, 0), gate_b, (2, 0) ], [ gate_a, gate_b ], 1 )
+    nodes = planner.sol_tree.nodes
+    press_id = next( x for x in nodes if nodes[ x ][ "info" ][ 0 ] == "press_button" )
+    press_ids = { press_id, *planner.sol_tree.successors( press_id ) }
+
+    # assertions about gate b that were added by the given nodes
+    def about_gate_b(node_ids: Dict, assertions: Dict, owners: set) -> set:
+        return { x for i, x in zip( node_ids[ "is_open" ], assertions[ "is_open" ] ) if i in owners and gate_b in x }
+
+    old_changes = about_gate_b( planner.change_node_ids, value_chronicle.changes, press_ids )
+    old_persistences = about_gate_b( planner.persistence_node_ids, value_chronicle.persistences, press_ids )
+    assert len( old_changes ) == 2 and len( old_persistences ) == 2
+
+    # the goal was reached before now, so no node has a problem
+    assert planner.plan_repair( 4, [ ("is_open", gate_a, False) ] ) == set()
+    assert_repair_consistent( planner, value_chronicle, 4 )
+    time_of = planner.schedule_dict
+    assert old_changes <= about_gate_b( planner.change_node_ids, value_chronicle.changes, { 0 } )
+    assert old_persistences <= about_gate_b( planner.persistence_node_ids, value_chronicle.persistences, { 0 } )
+    # gate a opened at 1, was seen closed at 4 and does not close again
+    assert { (time_of[ x[ 0 ] ], x[ -1 ]) for x in value_chronicle.changes[ "is_open" ] if gate_a in x } == {
+        (0, False), (1, True), (4, False)
+    }
+    assert max( time_of[ x[ 1 ] ] for x in value_chronicle.persistences[ "is_open" ] if gate_a in x and x[ -1 ] ) == 3
+
+
+# after a gate is seen closed too early, its button can be pressed again
+# parameters: none
+# returns: None
+# assumptions: none
+# limitations: calls press_button directly, since plan_repair does not replan yet
+def test_plan_repair_press_again():
+    gate = (0, 1)
+    planner, value_chronicle = plan_trip( [ gate, (1, 0) ], [ gate ], 1 )
+    planner.plan_repair( 4, [ ("is_open", gate, False), ("at", 0, True), ("at", 1, False) ] )
+    assert_repair_consistent( planner, value_chronicle, 4 )
+    # one time unit after the observation
+    stn: TemporalNetwork = value_chronicle.temporal_network
+    time_points = stn.get_n_new_time_point_labels( 4 )
+    assert stn.add_temporal_constraints_from( [ (time_points[ 0 ], "==", 0, 5) ] )[ 0 ]
+    press_button = temporal_actions_instance.action_dict[ "press_button" ]
+    assert press_button( planner.state, value_chronicle, tuple( time_points ), "Red" ) is not None
+
+
+# a gate that should open right now stays closed, and only what has started by now is protected
+# parameters: none
+# returns: None
+# assumptions: the plan presses the button at 0, starts the first move at 1 and then moves without waiting
+# limitations: none
+def test_plan_repair_effect_due_now():
+    gate = (2, 3)
+    connections = [ (0, 1), (1, 0), (1, 2), (2, 1), gate, (3, 2) ]
+    planner, value_chronicle = plan_trip( connections, [ gate ], 3 )
+    nodes = planner.sol_tree.nodes
+    contradicted_ids = planner.plan_repair( 1, [ ("is_open", gate, False) ] )
+    assert_repair_consistent( planner, value_chronicle, 1 )
+    # the goal needs the gate to stay open
+    assert contradicted_ids and all( nodes[ x ][ "type" ] == "G" for x in contradicted_ids )
+    time_of = planner.schedule_dict
+    # neither the opening nor the closing is left
+    assert { (time_of[ x[ 0 ] ], x[ -1 ]) for x in value_chronicle.changes[ "is_open" ] } == { (0, False), (1, False) }
+    # the move that starts now will arrive, the ones after it can still be replaced
+    arrivals = {
+        (time_of[ x[ 0 ] ], x[ 2 ]): i == 0
+        for i, x in zip( planner.change_node_ids[ "at" ], value_chronicle.changes[ "at" ] ) if x[ -1 ]
+    }
+    assert arrivals == { (0, 0): True, (2, 1): True, (3, 2): False, (4, 3): False }
+
+
+# the goal should be reached right now but is seen not to be, so it is contradicted
+# parameters: none
+# returns: None
+# assumptions: the plan presses the button at 0 and moves at 1, so the goal is reached at 2
+# limitations: none
+def test_plan_repair_goal_due_now():
+    gate = (0, 1)
+    planner, value_chronicle = plan_trip( [ gate, (1, 0) ], [ gate ], 1 )
+    nodes = planner.sol_tree.nodes
+    goal_id = next( x for x in planner.sol_tree.successors( 0 ) if nodes[ x ][ "type" ] == "G" )
+    time_of = planner.schedule_dict
+    assert time_of[ nodes[ goal_id ][ "info" ][ 0 ] ] == 2
+    contradicted_ids = planner.plan_repair( 2, [ ("at", 0, True), ("at", 1, False) ] )
+    assert_repair_consistent( planner, value_chronicle, 2 )
+    assert goal_id in contradicted_ids
+    # the move has started, so it cannot be undone and is not returned
+    assert all( nodes[ x ][ "type" ] == "G" for x in contradicted_ids )
+    # nothing says anymore that the agent arrived
+    assert { (time_of[ x[ 0 ] ], x[ -1 ]) for x in value_chronicle.changes[ "at" ] if x[ 2 ] == 1 } == {
+        (0, False), (2, False)
+    }
+
+
 # empty
 def test_empty():
     patients = [ Patient( x ) for x in [ "Blue", "Purple", "Pink" ] ]
