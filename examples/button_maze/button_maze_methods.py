@@ -171,6 +171,29 @@ def tgm_organize_stabilization_goals(
             # break
 
 
+# travel times from loc using only connections that can be passed
+# a connection can be passed if it is ungated, in open_gates, or opened by a button in pressed
+# parameters:
+#   rigid_relations: maze layout, which connections are gated and which button opens each gate
+#   loc: location to travel from
+#   open_gates: gated connections to treat as open
+#   pressed: buttons whose gates are to be treated as open
+# returns: travel time in time units for every location that can be reached, others are left out
+# assumptions: each move takes one time unit
+#              every gated connection not in open_gates has a button in rigid_relations.opened_by
+# limitations: ignores when gates open and close, every passable gate counts as open the whole time
+def passable_travel_times(rigid_relations, loc: Location, open_gates, pressed) -> Dict[ Location, int ]:
+    passable = nx.DiGraph()
+    passable.add_node( loc )
+    passable.add_edges_from(
+            (
+                x for x in rigid_relations.connection_graph.edges
+                if not rigid_relations.is_gated[ x ] or x in open_gates or rigid_relations.opened_by[ x ] in pressed
+            ),
+    )
+    return nx.single_source_shortest_path_length( passable, loc )
+
+
 # whether every patient still waiting could be stabilized in time if the agent were at loc, elapsed time units from now
 # relaxed problem: a gate stays open once its button is pressed, so False means there is no way to meet every deadline
 def can_meet_deadlines(
@@ -212,14 +235,7 @@ def can_meet_deadlines(
                 for x in remaining
         ):
             return False
-        # travel times using only connections that could be open
-        passable = nx.DiGraph()
-        passable.add_node( curr_loc )
-        passable.add_edges_from(
-                x for x in rigid_relations.connection_graph.edges
-                if not rigid_relations.is_gated[ x ] or x in maybe_open or rigid_relations.opened_by[ x ] in pressed
-        )
-        distance = nx.single_source_shortest_path_length( passable, curr_loc )
+        distance = passable_travel_times( rigid_relations, curr_loc, maybe_open, pressed )
         for patient in remaining:
             others = remaining - { patient }
             # respect any order already imposed on the patients
@@ -338,7 +354,7 @@ def tgm_navigate_base(
         if path_valid:
             # ignore paths that have the same first move
             # not doing this results in a large number of redundant calls
-            if all( map( lambda x: path[ 0 ] != x[ 0 ], valid_path_lst ) ):
+            if all( map( lambda x: path[ 1 ] != x[ 1 ], valid_path_lst ) ):
                 valid_path_lst.append( path )
                 # test if enough time
                 path_temporal_constraint_lst: List[ TemporalConstraint ] = [
@@ -364,7 +380,7 @@ def tgm_navigate_base(
                 change_assertion_lst: List[ ObjectVarChange ] = [ ]
                 # persistence assertions
                 # start location may be revisited, another goal can need a detour before this one is achieved
-                # each step is along a shortest path so this goal alone never causes a loop
+                # shortest paths are tried first, a longer one may loop back but only until the deadline as moves take time
                 persistence_assertion_lst: List[ ObjectVarPersistence ] = [ ]
                 # initialize rollback data structures
                 temporal_restoration_tup: TemporalRestorationTuple = ([ ], [ ], [ ])
@@ -386,6 +402,46 @@ def tgm_navigate_base(
                     method_output: TemporalMethodOutput = (restoration_tup, subgoal_lst)  # type: ignore
                     yield method_output
                     # break
+
+
+# least travel time from start_loc to goal_loc that visits the location of every given button on the way
+# a gate can be used if it is open or planned to be open at any time, or once its button has been visited
+# parameters:
+#   reference_chronicle: how much of value_chronicle is currently in effect
+#   value_chronicle: facts, temporal network and maze layout
+#   start_loc: location of the agent now
+#   goal_loc: location the agent has to end at
+#   button_lst: buttons that must all be visited, in any order
+# returns: travel time in time units, or None if there is no such trip
+# assumptions: each move takes one time unit, pressing a button does not delay the agent
+# limitations: ignores how long gates stay open, so the real trip can take longer but never less
+#              tries every order of the buttons, so it is slow for many buttons
+def min_travel_time_via_buttons(
+        reference_chronicle: ButtonMazeReferenceChronicle, value_chronicle: ButtonMazeValueChronicle,
+        start_loc: Location, goal_loc: Location, button_lst: List[ Button ],
+) -> Optional[ int ]:
+    rigid_relations = value_chronicle.rigid_relations
+    changes = value_chronicle.changes[ "is_open" ][ :reference_chronicle.changes[ "is_open" ] ]
+    persistences = value_chronicle.persistences[ "is_open" ][ :reference_chronicle.persistences[ "is_open" ] ]
+    maybe_open = { x[ 2 ] for x in changes if x[ -1 ] } | { x[ 3 ] for x in persistences if x[ -1 ] }
+    best: Optional[ int ] = None
+    for ordering in permutations( button_lst ):
+        total: int = 0
+        curr_loc: Location = start_loc
+        stops: List[ Location ] = [ *[ rigid_relations.button_at[ x ] for x in ordering ], goal_loc ]
+        for i, next_loc in enumerate( stops ):
+            # buttons before this stop have been visited
+            distance = passable_travel_times( rigid_relations, curr_loc, maybe_open, ordering[ :i ] )
+            if next_loc not in distance:
+                break
+            total += distance[ next_loc ]
+            curr_loc = next_loc
+        else:
+            # every stop was reachable
+            if best is None or total < best:
+                best = total
+    return best
+
 
 # navigate recursive call with buttons
 def tgm_navigate_with_button(
@@ -495,6 +551,15 @@ def tgm_navigate_with_button(
                             zip( valid_path_lst, buttons_needed_lst_lst ),
                     ),
             ):
+                # every button has to be pressed before arrival, don't commit to buttons there is no time to visit
+                button_travel_time: Optional[ int ] = min_travel_time_via_buttons(
+                        reference_chronicle, value_chronicle, start_loc, goal_loc, buttons_needed_lst,
+                )
+                if button_travel_time is None:
+                    continue
+                min_travel_time: int = max( len( path ) - 1, button_travel_time )
+                if min_travel_time > delta_t_max:
+                    continue
                 valid_path_lst.append( path )
                 buttons_needed_lst_lst.append( buttons_needed_lst )
                 button_start_time_points = temporal_network.get_n_new_time_point_labels( len( buttons_needed_lst ) )
@@ -504,8 +569,8 @@ def tgm_navigate_with_button(
                 gate_open_time_offsets = [ open_time[ x ] for x in buttons_needed_lst ]
                 # test if enough time
                 path_temporal_constraint_lst: List[ TemporalConstraint ] = [
-                    # minimum time is length of path minus initial position
-                    (t_e, ">=", t_now, len( path ) - 1),
+                    # minimum time is length of path minus initial position, or longer if buttons are out of the way
+                    (t_e, ">=", t_now, min_travel_time),
                     # # next move takes single time unit
                     # (t_move_end, "==", t_now, 1),
                     # button press must be between t_now (included) and t_end (excluded)

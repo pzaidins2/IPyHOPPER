@@ -5,6 +5,8 @@ File Description: unit testing for methods of TemporalNetwork class of temporal.
 import itertools
 from typing import List
 
+import pytest
+
 from ipyhop.temporal import NetEdgeInput, TemporalConstraint, TemporalNetwork
 
 
@@ -796,6 +798,72 @@ def test_get_potential_next_time_points_3():
     test_stn = TemporalNetwork( t_min, t_max )
     time_point_lst = test_stn.get_potential_next_time_points( [] )
     assert time_point_lst == []
+
+
+# tests for assign_values_to_time_points
+# a time point with slack gets its earliest time
+# parameters: none
+# returns: None
+# assumptions: none
+# limitations: none
+def test_assign_values_to_time_points_0():
+    test_stn: TemporalNetwork = TemporalNetwork( 0, 10 )
+    test_stn.add_temporal_constraints_from( [ (1, ">", 0, 0) ] )
+    assert test_stn.assign_values_to_time_points() == { 0: 0, 1: 1 }
+
+
+# times are measured from t_min when it is not 0
+# parameters: none
+# returns: None
+# assumptions: none
+# limitations: none
+def test_assign_values_to_time_points_1():
+    test_stn: TemporalNetwork = TemporalNetwork( 5, 20 )
+    test_stn.add_temporal_constraints_from( [ (1, "==", 0, 3) ] )
+    assert test_stn.assign_values_to_time_points() == { 0: 5, 1: 8 }
+
+
+# earliest times respect a chain of constraints, including one that is only implied
+# parameters: none
+# returns: None
+# assumptions: none
+# limitations: none
+def test_assign_values_to_time_points_2():
+    test_stn: TemporalNetwork = TemporalNetwork( 0, 20 )
+    input_edges: List[ TemporalConstraint ] = [
+        (1, ">=", 0, 2),
+        (2, "==", 1, 3),
+        (3, ">", 2, 0),
+        # time point 4 only has to follow time point 1
+        (4, ">=", 1, 1),
+    ]
+    test_stn.add_temporal_constraints_from( input_edges )
+    assert test_stn.assign_values_to_time_points() == { 0: 0, 1: 2, 2: 5, 3: 6, 4: 3 }
+
+
+# a time point with no link to time point 0 is an error instead of a guess
+# parameters: none
+# returns: None
+# assumptions: none
+# limitations: none
+def test_assign_values_to_time_points_3():
+    test_stn: TemporalNetwork = TemporalNetwork( 0, 20 )
+    test_stn.add_temporal_constraints_from( [ (0, "<=", 1, 0), (2, "<=", 3, 0) ] )
+    with pytest.raises( ValueError, match="not linked" ):
+        test_stn.assign_values_to_time_points()
+
+
+# a time point that could be before time point 0 is an error
+# parameters: none
+# returns: None
+# assumptions: none
+# limitations: none
+def test_assign_values_to_time_points_4():
+    test_stn: TemporalNetwork = TemporalNetwork( 0, 20 )
+    test_stn.add_temporal_constraints_from( [ (1, "<=", 0, 0) ] )
+    with pytest.raises( ValueError, match="could be earlier" ):
+        test_stn.assign_values_to_time_points()
+
 
 """
 Author(s): Paul Zaidins

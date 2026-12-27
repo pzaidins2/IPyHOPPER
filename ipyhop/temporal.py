@@ -39,28 +39,24 @@ class TemporalNetwork:
         self.t_max = t_max
         self.last_time_point_label = -1
 
-    # create a dictionary where every time point label has a key with a corresponding value that
-    # respects the network
+    # assign every time point the earliest time that respects the network
+    # parameters: none
+    # returns: dictionary with every time point label as a key and its time as the value, time point 0 is at t_min
+    # assumptions: time point 0 is the first time point, and the network is minimal (add_temporal_constraints_from
+    #   keeps it minimal), so the earliest times satisfy all constraints together
+    # limitations: raises ValueError if a time point has no edge to time point 0 or could be earlier than it
     def assign_values_to_time_points(self) -> Dict[ int, int ]:
-        value_dict: Dict[ int, int ] = { }
-        value_dict[ 0 ] = self.t_min
-        # iterate over all possible edges
-        # if an edge exists from a node in the dictionary the value is the negation of the min_delta_t
-        # if an edge does not exist
-        for u in self.min_stn.nodes:
-            u = cast( int, u )
-            if u not in value_dict.keys():
-                value_dict[ u ] = self.t_min
-            for v in self.min_stn.nodes:
-                v = cast( int, v )
-                if u != v and v not in value_dict.keys():
-                    edge_uv: Optional[ NetEdgeInput ] = self.find_edge( u, v )
-                    if edge_uv is not None:
-                        value_dict[ v ] = -edge_uv[ 2 ][ "min_delta_t" ]
-        offset = min( value_dict.values() ) - self.t_min
-        for k, v in value_dict.items():
-            value_dict[ k ] = v + offset
-        # print( value_dict )
+        value_dict: Dict[ int, int ] = { 0: self.t_min }
+        for time_point in self.min_stn.nodes:
+            time_point = cast( int, time_point )
+            offset_bounds: Optional[ Tuple[ int, int ] ] = self.get_offset_bounds( 0, time_point )
+            # guessing a time here could give a schedule that breaks a constraint
+            if offset_bounds is None:
+                raise ValueError( "Time point " + str( time_point ) + " is not linked to time point 0" )
+            earliest_offset: int = offset_bounds[ 0 ]
+            if earliest_offset < 0:
+                raise ValueError( "Time point " + str( time_point ) + " could be earlier than time point 0" )
+            value_dict[ time_point ] = self.t_min + earliest_offset
         return value_dict
 
     # returns True if tp_0 cannot be greater than or equal to tp_1

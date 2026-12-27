@@ -31,6 +31,163 @@ def make_button_maze_chronicle_pair(
     return ref_chron, val_chron
 
 
+# checks that every goal holds and that no assertions in the planner's final chronicle contradict each other
+# assertions are checked at the times the schedule gives to their time points
+# parameters:
+#   planner: planner that has just finished planning, its state is the final reference chronicle
+#   value_chronicle: value chronicle that was given to the planner
+#   goal_lst: goals that were given to the planner, as (time point, predicate, *args, bool)
+# returns: nothing, raises AssertionError on the first problem found
+# assumptions: planning succeeded, anything never asserted is False
+# limitations: only checks the one schedule used for the plan, not every schedule the constraints allow
+#              does not check that actions follow the rules of the maze, see assert_plan_executable
+def assert_chronicle_valid(planner: IPyHOP, value_chronicle: ButtonMazeValueChronicle, goal_lst: List):
+    reference_chronicle = planner.state
+    stn: TemporalNetwork = value_chronicle.temporal_network
+    time_of: Dict[ int, int ] = stn.assign_values_to_time_points()
+
+    # the schedule respects every temporal constraint
+    assert all( stn.t_min <= t <= stn.t_max for t in time_of.values() )
+    for u, v in stn.min_stn.edges:
+        _, _, bounds = stn.find_edge( u, v )
+        assert bounds[ "min_delta_t" ] <= time_of[ u ] - time_of[ v ] <= bounds[ "max_delta_t" ], (u, v, bounds)
+
+    # assertions in effect, as (time, (predicate, *args), bool) and (start, end, (predicate, *args), bool)
+    changes = {
+        (time_of[ x[ 0 ] ], x[ 1:-1 ], x[ -1 ])
+        for k, v in value_chronicle.changes.items() for x in v[ :reference_chronicle.changes[ k ] ]
+    }
+    persistences = {
+        (time_of[ x[ 0 ] ], time_of[ x[ 1 ] ], x[ 2:-1 ], x[ -1 ])
+        for k, v in value_chronicle.persistences.items() for x in v[ :reference_chronicle.persistences[ k ] ]
+    }
+
+    # value as of the latest change, anything never asserted is False
+    def value_at(t, fact):
+        return max( ((t_c, val) for t_c, f, val in changes if f == fact and t_c <= t), default=(t, False) )[ 1 ]
+
+    # change vs change
+    for t, fact, val in changes:
+        assert (t, fact, not val) not in changes, f"{fact} is changed to both True and False at {t}"
+    for start, end, fact, val in persistences:
+        assert start <= end, f"persistence of {fact} ends before it starts"
+        # persistence vs change
+        assert value_at( start, fact ) == val, f"{fact} is not {val} at {start} when its persistence starts"
+        for t, f, v in changes:
+            assert not (f == fact and v != val and start <= t <= end), f"{fact} must stay {val} but changes at {t}"
+        # persistence vs persistence
+        for s, e, f, v in persistences:
+            assert not (f == fact and v != val and s <= end and start <= e), f"{fact} must be both True and False"
+    # goals
+    for t, *fact, val in goal_lst:
+        assert value_at( time_of[ t ], tuple( fact ) ) == val, f"goal {fact} is not met at {time_of[ t ]}"
+
+
+# replays the plan against the rules of the maze, starting from what the chronicle says at the current time point
+# parameters:
+#   sol_plan: scheduled plan, as (action name, times, *args), with only the actions still to be started
+#   reference_chronicle: how much of value_chronicle was in effect when planning started
+#   value_chronicle: facts, temporal network and maze layout
+#   current_time_point: label of the time point planning started from, nothing in the plan may start before it
+# returns: nothing, raises AssertionError on the first problem found
+# assumptions: there is one agent, a stable patient stays stable, anything never asserted is False
+#              the chronicle does not say a fact is both True and False at the same time
+#              the chronicle includes the effects still to come of actions that have already started
+# limitations: requires every patient with a stabilization limit to be stabilized, even if that was not a goal
+#              does not check goals to be at a location, see assert_chronicle_valid
+def assert_plan_executable(
+        sol_plan: List, reference_chronicle: ButtonMazeReferenceChronicle, value_chronicle: ButtonMazeValueChronicle,
+        current_time_point: int,
+):
+    rigid_relations: ButtonMazeRigidRelations = value_chronicle.rigid_relations
+    time_of: Dict[ int, int ] = value_chronicle.temporal_network.assign_values_to_time_points()
+    current_time: int = time_of[ current_time_point ]
+    # stabilization limits are measured from here
+    first_time: int = time_of[ reference_chronicle.t_ordered[ 0 ] ]
+
+    # changes the chronicle already contains, as (time, *args, bool)
+    def known_changes(predicate: str) -> List[ Tuple ]:
+        change_lst = value_chronicle.changes[ predicate ][ :reference_chronicle.changes[ predicate ] ]
+        return [ (time_of[ x[ 0 ] ], *x[ 2: ]) for x in change_lst ]
+
+    # when each gate opens and closes, as (time, is open), from the chronicle and from the button presses in the plan
+    gate_changes: Dict = { }
+    for t, gate, is_open in known_changes( "is_open" ):
+        gate_changes.setdefault( gate, [ ] ).append( (t, is_open) )
+    for name, times, *args in sol_plan:
+        if name == "press_button":
+            _, t_open, _, t_closed = times
+            for gate in rigid_relations.opens[ args[ 0 ] ]:
+                gate_changes.setdefault( gate, [ ] ).extend( [ (t_open, True), (t_closed, False) ] )
+
+    # value as of the latest change
+    def gate_is_open(gate, t: int) -> bool:
+        past_changes = [ x for x in gate_changes.get( gate, [ ] ) if x[ 0 ] <= t ]
+        return max( past_changes, key=lambda x: x[ 0 ], default=(t, False) )[ 1 ]
+
+    # when the agent arrives at each location
+    arrivals: List[ Tuple[ int, Location ] ] = sorted( (t, loc) for t, loc, is_at in known_changes( "at" ) if is_at )
+    assert arrivals and arrivals[ 0 ][ 0 ] <= current_time, "chronicle does not say where the agent is"
+    stable_at: Dict[ Patient, int ] = {
+        patient: t for t, patient, is_stable in known_changes( "is_stable" ) if is_stable
+    }
+    # a move or stabilize that has already started has to finish first
+    busy_until: int = max( [ current_time, *[ t for t, _ in arrivals ], *stable_at.values() ] )
+    for name, (start, end), *args in sorted( (x for x in sol_plan if x[ 0 ] != "press_button"), key=lambda x: x[ 1 ] ):
+        assert end == start + 1 and start >= busy_until, f"{name} at {start} is in the past or overlaps another action"
+        busy_until = end
+        if name == "move":
+            assert arrivals[ -1 ][ 1 ] == args[ 0 ], f"agent is not at {args[ 0 ]} at {start}"
+            connection = tuple( args )
+            assert connection in rigid_relations.connections
+            # as in the move action, the gate has to be open when the move starts
+            if rigid_relations.is_gated[ connection ]:
+                assert gate_is_open( connection, start ), f"gate {connection} is closed at {start}"
+            arrivals.append( (end, args[ 1 ]) )
+        else:
+            assert name == "stabilize"
+            assert arrivals[ -1 ][ 1 ] == rigid_relations.patient_at[ args[ 0 ] ], f"agent is not with {args[ 0 ]}"
+            stable_at[ args[ 0 ] ] = end
+
+    # buttons are pressed by an agent standing at them, and only while their gates are closed
+    for name, (start, *rest), *args in sol_plan:
+        if name == "press_button":
+            button = args[ 0 ]
+            assert start >= current_time, f"{button} is pressed in the past at {start}"
+            open_time = rigid_relations.open_time[ button ]
+            assert rest == [ start + 1, start + 1 + open_time, start + 2 + open_time ]
+            loc = [ loc for t, loc in arrivals if t <= start ][ -1 ]
+            assert loc == rigid_relations.button_at[ button ], f"agent is not at {button} at {start}"
+            for gate in rigid_relations.opens[ button ]:
+                assert not gate_is_open( gate, start ), f"gate {gate} is already open"
+
+    # every patient is stable in time
+    for patient, limit in rigid_relations.patient_stabilization_limit.items():
+        assert patient in stable_at, f"{patient} is never stabilized"
+        assert stable_at[ patient ] - first_time <= limit, f"{patient} is stabilized after {limit}"
+
+
+# checks a plan both against the planner's chronicle and against the rules of the maze
+# any valid plan is accepted, it does not have to be the shortest
+# parameters:
+#   planner: planner that has just finished planning
+#   sol_plan: scheduled plan the planner returned
+#   reference_chronicle: reference chronicle that was given to the planner
+#   value_chronicle: value chronicle that was given to the planner
+#   goal_lst: goals that were given to the planner
+#   current_time_point: label of the time point planning started from
+# returns: nothing, raises AssertionError on the first problem found
+# assumptions: those of assert_chronicle_valid and assert_plan_executable
+# limitations: an empty plan is rejected, even if the goals already hold at the start
+def assert_valid_plan(
+        planner: IPyHOP, sol_plan: List, reference_chronicle: ButtonMazeReferenceChronicle,
+        value_chronicle: ButtonMazeValueChronicle, goal_lst: List, current_time_point: int,
+):
+    assert sol_plan
+    assert_chronicle_valid( planner, value_chronicle, goal_lst )
+    assert_plan_executable( sol_plan, reference_chronicle, value_chronicle, current_time_point )
+
+
 # empty
 def test_empty():
     patients = [ Patient( x ) for x in [ "Blue", "Purple", "Pink" ] ]
@@ -1653,7 +1810,7 @@ def test_all_buttons_all_patients():
 
     patient_stabilization_limit = {
         patients[ 0 ]: 20,
-        patients[ 1 ]: 17,
+        patients[ 1 ]: 12,
         patients[ 2 ]: 12,
     }
     opened_by = dict()
@@ -1730,8 +1887,10 @@ def test_all_buttons_all_patients():
             actions=temporal_actions_instance,
             value_chronicle=value_chronicle,
     )
-    assert sol_plan != [ ]
     print( sol_plan )
+    assert_valid_plan(
+            planner, sol_plan, reference_chronicle, value_chronicle, goal_lst, reference_chronicle.t_ordered[ -1 ],
+    )
 
 """
 Author(s): Paul Zaidins
