@@ -356,8 +356,10 @@ def test_plan_repair_two_gates():
     old_persistences = about_gate_b( planner.persistence_node_ids, value_chronicle.persistences, press_ids )
     assert len( old_changes ) == 2 and len( old_persistences ) == 2
 
-    # the goal was reached before now, so no node has a problem
-    assert planner.plan_repair( 4, [ ("is_open", gate_a, False) ] ) == set()
+    # the press and the goal whose method made it both say that gate a stays open
+    assert planner.plan_repair( 4, [ ("is_open", gate_a, False) ] ) == {
+        press_id, next( planner.sol_tree.predecessors( press_id ) )
+    }
     assert_repair_consistent( planner, value_chronicle, 4 )
     time_of = planner.schedule_dict
     assert old_changes <= about_gate_b( planner.change_node_ids, value_chronicle.changes, { 0 } )
@@ -399,17 +401,86 @@ def test_plan_repair_effect_due_now():
     nodes = planner.sol_tree.nodes
     contradicted_ids = planner.plan_repair( 1, [ ("is_open", gate, False) ] )
     assert_repair_consistent( planner, value_chronicle, 1 )
-    # the goal needs the gate to stay open
-    assert contradicted_ids and all( nodes[ x ][ "type" ] == "G" for x in contradicted_ids )
+    # the press did not open the gate, so the move through it and the goal behind it are broken as well
+    goal_id = next( x for x in planner.sol_tree.successors( 0 ) if nodes[ x ][ "type" ] == "G" )
+    assert goal_id in contradicted_ids
+    assert { nodes[ x ][ "info" ][ 2: ] for x in contradicted_ids if nodes[ x ][ "type" ] == "A" } == { ("Red",), gate }
     time_of = planner.schedule_dict
     # neither the opening nor the closing is left
     assert { (time_of[ x[ 0 ] ], x[ -1 ]) for x in value_chronicle.changes[ "is_open" ] } == { (0, False), (1, False) }
-    # the move that starts now will arrive, the ones after it can still be replaced
+    # the move that starts now will arrive, the next one can still be replaced and the one through the gate is gone
     arrivals = {
         (time_of[ x[ 0 ] ], x[ 2 ]): i == 0
         for i, x in zip( planner.change_node_ids[ "at" ], value_chronicle.changes[ "at" ] ) if x[ -1 ]
     }
-    assert arrivals == { (0, 0): True, (2, 1): True, (3, 2): False, (4, 3): False }
+    assert arrivals == { (0, 0): True, (2, 1): True, (3, 2): False }
+
+
+# plans a trip, repairs it and collects what is left of its moves
+# parameters:
+#   connections: one-way connections of the maze
+#   gate: the only gated connection
+#   goal_loc: location to reach within 5 time units
+#   current_time: time to repair at
+#   observation_lst: observations to repair with
+# returns: tuple of the ids of broken nodes, the broken moves as (start_loc, end_loc), whether the original goal is
+#   broken, and the times and locations at which the chronicle still says the agent is somewhere
+# assumptions: those of plan_trip
+# limitations: none
+def repair_trip(
+        connections: List, gate: Tuple, goal_loc: int, current_time: int, observation_lst: List,
+) -> Tuple[ set, set, bool, set ]:
+    planner, value_chronicle = plan_trip( connections, [ gate ], goal_loc )
+    nodes = planner.sol_tree.nodes
+    goal_id = next( x for x in planner.sol_tree.successors( 0 ) if nodes[ x ][ "type" ] == "G" )
+    broken_ids = planner.plan_repair( current_time, observation_lst )
+    assert_repair_consistent( planner, value_chronicle, current_time )
+    broken_moves = { nodes[ x ][ "info" ][ 2: ] for x in broken_ids if nodes[ x ][ "info" ][ 0 ] == "move" }
+    time_of = planner.schedule_dict
+    agent_at = { (time_of[ x[ 0 ] ], x[ 2 ]) for x in value_chronicle.changes[ "at" ] if x[ -1 ] }
+    return broken_ids, broken_moves, goal_id in broken_ids, agent_at
+
+
+# a move fails, so the next one cannot start now and everything after it is broken as well
+# parameters: none
+# returns: None
+# assumptions: the plan presses the button at 0, starts the first move at 1 and then moves without waiting
+# limitations: none
+def test_plan_repair_failed_move():
+    connections = [ (0, 1), (1, 0), (1, 2), (2, 1), (2, 3), (3, 2) ]
+    _, broken_moves, goal_broken, agent_at = repair_trip(
+            connections, (2, 3), 3, 2, [ ("at", 0, True), ("at", 1, False) ],
+    )
+    assert broken_moves == { (0, 1), (1, 2), (2, 3) } and goal_broken
+    # the agent is where it was observed and does not appear anywhere else
+    assert agent_at == { (0, 0), (2, 0) }
+
+
+# a move should start right now through a gate that is seen closed, so it has not started
+# parameters: none
+# returns: None
+# assumptions: the plan presses the button at 0 and starts the first move at 1
+# limitations: none
+def test_plan_repair_gate_closed_at_start():
+    gate = (0, 1)
+    _, broken_moves, goal_broken, agent_at = repair_trip(
+            [ gate, (1, 0), (1, 2), (2, 1) ], gate, 2, 1, [ ("is_open", gate, False) ],
+    )
+    assert broken_moves == { (0, 1), (1, 2) } and goal_broken
+    assert agent_at == { (0, 0) }
+
+
+# without anything unexpected no node is broken, whenever repair starts
+# parameters: none
+# returns: None
+# assumptions: the plan takes 4 time units and the gate closes at 12
+# limitations: none
+def test_plan_repair_nothing_unexpected():
+    connections = [ (0, 1), (1, 0), (1, 2), (2, 1), (2, 3), (3, 2) ]
+    for current_time in [ 1, 2, 3, 4, 5, 12, 13 ]:
+        broken_ids, _, _, agent_at = repair_trip( connections, (2, 3), 3, current_time, [ ] )
+        assert broken_ids == set()
+        assert agent_at == { (0, 0), (2, 1), (3, 2), (4, 3) }
 
 
 # the goal should be reached right now but is seen not to be, so it is contradicted
@@ -427,8 +498,8 @@ def test_plan_repair_goal_due_now():
     contradicted_ids = planner.plan_repair( 2, [ ("at", 0, True), ("at", 1, False) ] )
     assert_repair_consistent( planner, value_chronicle, 2 )
     assert goal_id in contradicted_ids
-    # the move has started, so it cannot be undone and is not returned
-    assert all( nodes[ x ][ "type" ] == "G" for x in contradicted_ids )
+    # the move has started and did not arrive
+    assert { nodes[ x ][ "info" ][ 2: ] for x in contradicted_ids if nodes[ x ][ "type" ] == "A" } == { gate }
     # nothing says anymore that the agent arrived
     assert { (time_of[ x[ 0 ] ], x[ -1 ]) for x in value_chronicle.changes[ "at" ] if x[ 2 ] == 1 } == {
         (0, False), (2, False)

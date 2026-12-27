@@ -119,6 +119,15 @@ MoveCall = Tuple[ str, Tuple[ int, int ], Location, Location ]
 
 
 # agent moves from start_loc to end_loc
+# parameters:
+#   reference_chronicle: how much of value_chronicle is currently in effect
+#   value_chronicle: facts, temporal network and maze layout, updated on success
+#   time_point_tup: time point labels of the start and the end of the move
+#   start_loc: location to move from
+#   end_loc: location to move to
+# returns: tuple of what is needed to undo the move and its effects by time point, None if the move is not possible
+# assumptions: there is one agent, a move takes one time unit
+# limitations: a gate only has to be open at the start of the move, it may close during the move
 def move(
         reference_chronicle: ButtonMazeReferenceChronicle, value_chronicle: ButtonMazeValueChronicle,
         time_point_tup: Tuple[ int, int ], start_loc: Location, end_loc: Location,
@@ -154,6 +163,9 @@ def move(
                 (t_s, t_s, "at", start_loc, True),
                 *[ (t_s, t_s, "at", x, False) for x in filter( lambda y: y != start_loc, locations ) ],
             ]
+            # the gate only has to be open at the start of the move
+            if is_gated:
+                persistence_assertion_lst.append( (t_s, t_s, "is_open", goal_connection, True) )
             # temporal assertions
             temporal_constraint_lst: List[ TemporalConstraint ] = [ (t_e, "==", t_s, 1) ]
             # temporal_constraint_lst += CI.get_safe_temporal_constraint_list(

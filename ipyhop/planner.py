@@ -556,13 +556,17 @@ class IPyHOP(object):
     # parameters:
     #   current_time: time at which repair starts, has to be later than t_min of the temporal network
     #   observation_lst: facts observed at current_time, as (predicate, *args, bool)
-    # returns: ids of nodes that an observation contradicts and that still matter
-    #   this includes goals for current_time that were not achieved, but no started actions and no goals for earlier times
+    # returns: ids of broken nodes, a node is broken if at least one of these is true
+    #   1) one of its changes is contradicted by an observation
+    #   2) one of its persistences is contradicted by an observation, or nothing makes it true anymore (unsupported)
+    #   3) one of its temporal constraints cannot be satisfied, which is not possible yet (see assumptions)
+    #   this includes started actions and goals that were already achieved
     # assumptions: the last call of plan() found a temporal plan, and it ran as scheduled until current_time
+    #   so every temporal constraint is still satisfied
     #   everything scheduled at current_time or earlier has happened unless an observation contradicts it, including the
     #   start of actions
-    #   the first time point of an action is its start
-    # limitations: does not find nodes whose later assertions lost their support
+    #   the first time point of an action is its start, and what an action needs is in its persistences
+    # limitations: later persistences of a started action stay in the chronicle even if they are unsupported
     #   later time points are no longer ordered, but the constraints from their old order are still in effect
     #   nodes cannot be backtracked into afterwards, their saved states and restoration tuples no longer fit
     #   can only be used once per plan, afterwards it is not known which action caused a pending effect
@@ -605,6 +609,14 @@ class IPyHOP(object):
             for k, n in state.persistences.items()
         }
 
+        # an action cannot start now if something it needs right now is observed not to hold
+        contradicted_facts: Set[ Tuple ] = { (*x[ :-1 ], not x[ -1 ]) for x in observation_lst }
+        started_ids -= {
+            node_id for persistence_lst in persistences.values() for node_id, persistence in persistence_lst
+            if node_id in started_ids and time_of[ nodes[ node_id ][ "info" ][ 1 ][ 0 ] ] == current_time and
+            time_of[ persistence[ 0 ] ] == current_time and persistence[ 2: ] in contradicted_facts
+        }
+
         # apply observations
         contradicted_ids: Set[ int ] = set()
         for observation in observation_lst:
@@ -612,7 +624,6 @@ class IPyHOP(object):
             fact: Tuple = observation[ :-1 ]
             observed: bool = observation[ -1 ]
             # the latest changes to this fact are what was expected to hold now
-            # an achieved goal is also a change, at the time point of the goal
             known_change_lst: List[ Tuple ] = [
                 x for x in changes[ predicate ] if x[ 1 ][ 1:-1 ] == fact and time_of[ x[ 1 ][ 0 ] ] <= current_time
             ]
@@ -627,8 +638,8 @@ class IPyHOP(object):
             wrong_action_ids: Set[ int ] = {
                 responsible_id( x[ 0 ] ) for x in wrong_change_lst + wrong_persistence_lst
             } & started_ids
-            # a change expected now did not happen, so the goal or action behind it failed
-            # one from an earlier time did happen and only stopped holding since then
+            # a change expected now did not happen, one from an earlier time did and only stopped holding since then
+            # an achieved goal is a persistence at its own time point
             contradicted_ids.update(
                     responsible_id( x[ 0 ] ) for x in wrong_change_lst if time_of[ x[ 1 ][ 0 ] ] == current_time
             )
@@ -657,6 +668,43 @@ class IPyHOP(object):
                     persistence_lst.append( (node_id, persistence) )
             persistences[ predicate ] = persistence_lst
 
+        # find unsupported persistences, as (start time, responsible node id, (predicate, *args, bool))
+        # input facts belong to the root, which cannot be broken
+        needed_lst: List[ Tuple ] = sorted(
+                (
+                    (time_of[ x[ 0 ] ], responsible_id( node_id ), x[ 2: ])
+                    for persistence_lst in persistences.values() for node_id, x in persistence_lst
+                    if time_of[ x[ 0 ] ] > current_time and node_id != 0
+                ),
+                key=lambda x: x[ 0 ],
+        )
+        broken_ids: Set[ int ] = contradicted_ids - { 0 }
+
+        # started actions still have their effects, other broken nodes do nothing after now
+        def will_not_happen( time_point: int, node_id: int ) -> bool:
+            return time_of[ time_point ] > current_time and responsible_id( node_id ) in broken_ids - started_ids
+
+        # go from earliest to latest, because a broken node can take away what later ones need
+        # repeat until nothing changes, because a node can also break after it has already supported something
+        previous_count: int = -1
+        while len( broken_ids ) != previous_count:
+            previous_count = len( broken_ids )
+            for t, needed_by_id, needed in needed_lst:
+                if needed_by_id in broken_ids:
+                    continue
+                earlier_change_lst: List[ Tuple ] = [
+                    change for node_id, change in changes[ needed[ 0 ] ]
+                    if change[ 1:-1 ] == needed[ :-1 ] and time_of[ change[ 0 ] ] <= t and
+                    not will_not_happen( change[ 0 ], node_id )
+                ]
+                # the latest change decides, a fact that was never changed is False
+                latest_change: Tuple = max( earlier_change_lst, key=lambda x: time_of[ x[ 0 ] ], default=(False,) )
+                if latest_change[ -1 ] != needed[ -1 ]:
+                    broken_ids.add( needed_by_id )
+        for assertions in (changes, persistences):
+            for predicate, assertion_lst in assertions.items():
+                assertions[ predicate ] = [ x for x in assertion_lst if not will_not_happen( x[ 1 ][ 0 ], x[ 0 ] ) ]
+
         # what has happened and what started actions will still cause belongs to the root, so removing other nodes
         # cannot affect it
         for predicate, change_lst in changes.items():
@@ -675,7 +723,8 @@ class IPyHOP(object):
                 elif time_of[ start ] <= current_time:
                     # only the part that has happened is protected
                     split_persistence_lst.append( (0, (start, t_now, *rest)) )
-                    split_persistence_lst.append( (node_id, (t_now, end, *rest)) )
+                    if not will_not_happen( end, node_id ):
+                        split_persistence_lst.append( (node_id, (t_now, end, *rest)) )
                 else:
                     split_persistence_lst.append( (node_id, persistence) )
             value_chronicle.persistences[ predicate ][ : ] = [ x[ 1 ] for x in split_persistence_lst ]
@@ -725,12 +774,7 @@ class IPyHOP(object):
                         seperation_condition_lst=[ *default_separation_condition_tup ],
                 )
 
-        # started actions cannot be undone, and goals for earlier times were achieved
-        # goals for the current time stay, an observation can show that they were not achieved
-        return {
-            x for x in contradicted_ids - started_ids - { 0 }
-            if nodes[ x ][ "type" ] != "G" or time_of[ nodes[ x ][ "info" ][ 0 ] ] >= current_time
-        }
+        return broken_ids
 
     # ******************************        Class Method Declaration        ****************************************** #
     def _planning(self, root_node_id):
@@ -1156,8 +1200,9 @@ class IPyHOP(object):
                     new_state = self.state.copy()
                     # print( "BEFORE GOAL DECOMP" )
                     # print( new_state )
+                    # a goal needs its fact and does not cause it, so it is a persistence at its own time point
                     if CI.update_chronicle(
-                            new_state, value_chronicle, [ temporal_goal, ], [ ],
+                            new_state, value_chronicle, [ ], [ (temporal_goal[ 0 ], *temporal_goal) ],
                             [ ], temporal_restoration_tup=temporal_restoration_tup,
                             change_update_dict=change_update_dict, persistence_update_dict=persistence_update_dict,
                     ):
@@ -1367,7 +1412,7 @@ class IPyHOP(object):
         # new change assertions can only disrupt this if they have a time point
         # that is equal to the goal time point, but has not yet occurred
         # verify that the existing assertions entails the temporal goal
-        # holds true and then place an equivalent change assertion to prevent
+        # holds true and then place an equivalent persistence assertion to prevent
         # future clobbering
         elif curr_node['type'] == 'VG':
             parent_node_id = next( sol_tree.predecessors( curr_node_id ) )
@@ -1385,14 +1430,14 @@ class IPyHOP(object):
                     # initialize rollback data structures
                     temporal_restoration_tup: TemporalRestorationTuple = ([ ], [ ], [ ])
                     persistence_update_dict = dict()
-                    # add change assertion equivalent to goal as guard against clobbering
+                    # add persistence assertion equivalent to goal as guard against clobbering
                     # attempt chronicle update
                     change_update_dict = dict()
                     success_flag = CI.update_chronicle(
                             new_state,
                             value_chronicle,
-                            [ temporal_goal, ],
                             [ ],
+                            [ (temporal_goal[ 0 ], *temporal_goal) ],
                             [ ],
                             change_update_dict,
                             persistence_update_dict,
