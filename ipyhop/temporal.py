@@ -4,7 +4,7 @@ File Description: class and methods for manipulating temporal constraints in the
 """
 
 from copy import deepcopy
-from typing import Dict, List, Optional, Tuple, Union, cast
+from typing import Collection, Dict, List, Optional, Tuple, Union, cast
 
 from networkx import Graph
 
@@ -38,6 +38,35 @@ class TemporalNetwork:
         self.t_min = t_min
         self.t_max = t_max
         self.last_time_point_label = -1
+        # constraints in effect exactly as they were added, oldest first
+        # min_stn only has the tightest bounds they lead to together, so a constraint cannot be taken out of it directly
+        self.constraint_lst: List[ TemporalConstraint ] = [ ]
+
+    # remove constraints from anywhere in the network, not only the newest, and recompute the tightest bounds
+    # parameters:
+    #   indices: positions in constraint_lst of the constraints to remove
+    # returns: None
+    # assumptions: every constraint in the network was added with add_temporal_constraints_from
+    # limitations: restoration tuples from before the removal can no longer be used with restore_graph
+    #   time points that are left without any constraint are removed too
+    #   recomputing is slow compared to restore_graph, use that to undo the newest constraints
+    def remove_temporal_constraints( self, indices: Collection[ int ] ):
+        remaining_lst: List[ TemporalConstraint ] = [
+            x for i, x in enumerate( self.constraint_lst ) if i not in indices
+        ]
+        self.constraint_lst = [ ]
+        self.min_stn.clear()
+        # cannot fail, removing constraints only loosens the bounds
+        self.add_temporal_constraints_from( remaining_lst )
+
+    # forget the newest constraints after restore_graph has undone their effect on the bounds
+    # parameters:
+    #   count: number of constraints to keep, the oldest ones
+    # returns: None
+    # assumptions: restore_graph was called with the restoration tuples of the forgotten constraints
+    # limitations: does not change the bounds
+    def forget_newest_constraints( self, count: int ):
+        del self.constraint_lst[ count: ]
 
     # assign every time point the earliest time that respects the network
     # parameters: none
@@ -159,6 +188,12 @@ class TemporalNetwork:
     # if a failure occurs for any constraint, restores minimal STN to state prior
     # to operations
     # returns tuple (success_flag, node_add_lst, edge_add_lst, edge_remove_lst)
+    # on success the constraints are also added to constraint_lst
+    # parameters:
+    #   new_edge_lst: constraints to add, as (time point, comparison, time point, offset)
+    # assumptions: none
+    # limitations: raises ValueError if a constraint is between a time point and itself, or its offset exceeds the range
+    #   undoing with restore_graph does not shorten constraint_lst, call forget_newest_constraints as well
     def add_temporal_constraints_from(self, new_edge_lst: List[TemporalConstraint]
                                       ) -> Tuple[bool,List[int],List[NetEdgeInput],List[NetEdgeInput]]:
         # local refs
@@ -188,6 +223,8 @@ class TemporalNetwork:
                 print( new_edge )
                 self.restore_graph(lst_node_add_lst, lst_edge_add_lst, lst_edge_remove_lst)
                 return (False, [], [], [])
+        # constraints that did not tighten anything are kept too, they matter if another one is removed later
+        self.constraint_lst.extend( new_edge_lst )
         return (True, lst_node_add_lst, lst_edge_add_lst, lst_edge_remove_lst)
 
     # update minimal STN with edge

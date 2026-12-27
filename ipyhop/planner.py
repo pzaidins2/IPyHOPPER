@@ -43,12 +43,27 @@ class IPyHOP(object):
 
         :param methods: An instance of Methods class containing the collection of methods in the planning domain.
         :param actions: An instance of Actions class containing the collection of actions in the planning domain.
+        :param verbose: [Optional] Intended default verbosity, currently ignored (see limitations).
+        :return: None
+
+        Assumptions: methods and actions are either both temporal or both atemporal.
+        Limitations: verbose has no effect here, the default verbosity is always 3.
         """
         self.methods = methods
         self.actions = actions
         self.state = None
         self.task_list = []
         self.sol_plan = []
+        # time of every time point label in the last temporal plan, None if there is no such plan
+        # sol_plan keeps the labels, so together they tell when each action happens
+        self.schedule_dict: Optional[ Dict[ int, int ] ] = None
+        # id of the node that added each change and persistence, by predicate and in the same order as value_chronicle
+        # plan() builds these from the chronicles it is given, None if there was no temporal planning
+        # entries past the lengths in self.state are left from backtracking
+        self.change_node_ids: Optional[ Dict[ str, List[ int ] ] ] = None
+        self.persistence_node_ids: Optional[ Dict[ str, List[ int ] ] ] = None
+        # same for each constraint, in the same order as constraint_lst of the temporal network
+        self.constraint_node_ids: Optional[ List[ int ] ] = None
         self.sol_tree = DiGraph()
         self.blacklist = set()
         self.iterations = None
@@ -131,8 +146,21 @@ class IPyHOP(object):
             planning domain.
         :param actions: [Optional] An instance of Actions class containing the collection of actions in the
             planning domain.
+        :param value_chronicle: [Optional] Facts and temporal network for temporal planning, None for atemporal
+            planning. It is changed during planning.
         :param verbose: [Optional] An integer specifying the level of verbosity for IPyHOP.
-        :return:
+        :param initial_max_depth: [Optional] Depth limit of the solution tree for the first attempt, None to use
+            depth_step_size.
+        :param depth_step_size: [Optional] How much to raise the depth limit after a failed attempt, None for a single
+            attempt.
+        :return: The plan as a list of actions, or None if no plan was found. In a temporal plan the time point labels
+            are replaced by times. The time of each label is kept in self.schedule_dict, which is None after atemporal
+            planning or if no plan was found.
+
+        Assumptions: for temporal planning, methods and actions are temporal, state is the reference chronicle that
+            belongs to value_chronicle, and time point 0 is the first time point.
+        Limitations: the search is not bounded, so a hard or unsolvable problem can run for a very long time. Some debug
+            output is printed even if verbose is 0.
         """
 
         # handle temporal flagging
@@ -174,6 +202,18 @@ class IPyHOP(object):
             print(run_info.format(verbosity=verbose, state=self.state.__name__, task_list=task_list))
 
         self.sol_plan = []
+        # a failed run must not leave the times of an earlier plan behind
+        self.schedule_dict = None
+        self.change_node_ids = None
+        self.persistence_node_ids = None
+        self.constraint_node_ids = None
+        if self.is_temporal:
+            # assertions in the input chronicles were not added by an action or method, so they belong to the root (0)
+            self.change_node_ids = { k: [ 0 ] * n for k, n in self.state.changes.items() }
+            self.persistence_node_ids = { k: [ 0 ] * n for k, n in self.state.persistences.items() }
+            # constraints may have been added after the reference chronicle was made
+            self.state.temporal_constraints = len( value_chronicle.temporal_network.constraint_lst )
+            self.constraint_node_ids = [ 0 ] * self.state.temporal_constraints
         self.sol_tree = DiGraph()
 
         self.node_id_visit_order: List[ int ] = [ 0 ]
@@ -229,7 +269,9 @@ class IPyHOP(object):
             dfs_preorder_lst = [ *dfs_preorder_nodes( self.sol_tree, source=0 ) ]
             assert self.node_id_visit_order == dfs_preorder_lst
         if self.is_temporal:
-            scheduled_plan, schedule_dict = self.schedule_plan( self.sol_tree, value_chronicle.temporal_network )
+            scheduled_plan, self.schedule_dict = self.schedule_plan(
+                    self.sol_tree, value_chronicle.temporal_network,
+            )
             return scheduled_plan
         else:
             return self.sol_plan
@@ -660,6 +702,37 @@ class IPyHOP(object):
 
 
     # ******************************        Class Method Declaration        ****************************************** #
+    # record which node added the newest changes, persistences and temporal constraints
+    # parameters:
+    #   node_id: id of the node that was just refined successfully
+    #   old_reference: reference chronicle before the node was refined
+    #   new_reference: reference chronicle after the node was refined
+    # returns: None
+    # assumptions: refining a node only adds entries to the end of the chronicle lists
+    # limitations: none
+    def _record_node_ids( self, node_id: int, old_reference: ReferenceChronicle, new_reference: ReferenceChronicle ):
+        for node_ids, old_lengths, new_lengths in (
+                (self.change_node_ids, old_reference.changes, new_reference.changes),
+                (self.persistence_node_ids, old_reference.persistences, new_reference.persistences),
+        ):
+            for predicate, new_length in new_lengths.items():
+                old_length: int = old_lengths[ predicate ]
+                if new_length > old_length:
+                    # also drops ids left over from backtracking
+                    node_ids[ predicate ][ old_length: ] = [ node_id ] * (new_length - old_length)
+        old_count: int = old_reference.temporal_constraints
+        self.constraint_node_ids[ old_count: ] = [ node_id ] * (new_reference.temporal_constraints - old_count)
+
+    # ******************************        Class Method Declaration        ****************************************** #
+    # try to refine one node, on success close it and add its children, otherwise backtrack
+    # parameters:
+    #   curr_node_id: id of the node to refine
+    #   _iter: iteration number, only used for printing
+    #   verbose: verbosity from 0 to 3, None to use the planner's default
+    #   value_chronicle: facts and temporal network for temporal planning, None for atemporal planning
+    # returns: None, the result is in the solution tree, self.state and value_chronicle
+    # assumptions: curr_node_id was selected by the last node in node_id_visit_order
+    # limitations: tries one refinement per call, some debug output is printed even if verbose is 0
     def _node_refine(
             self, curr_node_id: int, _iter: int, verbose: Optional[ int ] = None,
         value_chronicle: Optional[ValueChronicle]=None ):
@@ -1277,6 +1350,9 @@ class IPyHOP(object):
                 backtrack()
         else:
             raise (ValueError( curr_node[ 'type' ] + " ia an unsupported node type" ))
+        # the node is only closed if it was refined successfully
+        if is_temporal and curr_node[ 'status' ] == 'C':
+            self._record_node_ids( curr_node_id, curr_node[ 'state' ], self.state )
         # if is_temporal:
         #     print( 'CURR STATE AFTER REFINE' )
         #     print( self.state.t_ordered )
@@ -1608,6 +1684,11 @@ class IPyHOP(object):
     # likely needs to manipulate current prev_node and the one before
     # resets the current prev_node
     # reopens the previous prev_node and makes the planners current state the same as the previous prev_node state
+    # parameters:
+    #   closed_node_backtrack: not used, the case is determined from next_node_id of the last visited node
+    # returns: None
+    # assumptions: nodes are undone in the reverse of the order they were visited
+    # limitations: only removes the direct children of a node, deeper ones have to be gone already
     def _backtrack(self, closed_node_backtrack=False):
         print( "ROLLBACK" )
         # localization
@@ -1737,6 +1818,10 @@ class IPyHOP(object):
                 #     print( None )
             # self.state = curr_node[ 'state' ].copy()
             curr_node[ 'state' ] = None
+
+        # the bounds were restored above, the constraints behind them have to go as well
+        if is_temporal and value_chronicle is not None:
+            value_chronicle.temporal_network.forget_newest_constraints( self.state.temporal_constraints )
 
         # avoid backtracking to current node
         prev_node[ 'next_node_id' ] = None

@@ -167,6 +167,81 @@ def assert_plan_executable(
         assert stable_at[ patient ] - first_time <= limit, f"{patient} is stabilized after {limit}"
 
 
+# checks that every assertion in the final chronicle is connected to the node that added it
+# parameters:
+#   planner: planner that has just finished planning, its state is the final reference chronicle
+#   reference_chronicle: reference chronicle that was given to the planner
+#   value_chronicle: value chronicle that was given to the planner
+# returns: nothing, raises AssertionError on the first problem found
+# assumptions: planning succeeded
+# limitations: which node added an assertion is only checked for action effects and for gates being held open
+def assert_node_ids_valid(
+        planner: IPyHOP, reference_chronicle: ButtonMazeReferenceChronicle, value_chronicle: ButtonMazeValueChronicle,
+):
+    nodes = planner.sol_tree.nodes
+
+    # assertions in effect with the node that added them, as (node id, assertion)
+    def with_node_ids(node_ids: Dict, assertions: Dict, lengths: Dict, original_lengths: Dict) -> set:
+        result = set()
+        for k, n in lengths.items():
+            assert len( node_ids[ k ] ) >= n
+            # facts given to the planner belong to the root, everything else to a node still in the tree
+            assert all( x == 0 for x in node_ids[ k ][ :original_lengths[ k ] ] )
+            assert all( x != 0 and x in nodes for x in node_ids[ k ][ original_lengths[ k ]:n ] )
+            result.update( zip( node_ids[ k ][ :n ], assertions[ k ][ :n ] ) )
+        return result
+
+    changes = with_node_ids(
+            planner.change_node_ids, value_chronicle.changes, planner.state.changes, reference_chronicle.changes,
+    )
+    persistences = with_node_ids(
+            planner.persistence_node_ids, value_chronicle.persistences, planner.state.persistences,
+            reference_chronicle.persistences,
+    )
+    # effects belong to the TSA node that lists them
+    assert { x for x in changes if nodes[ x[ 0 ] ][ "type" ] == "TSA" } == {
+        (node_id, change) for node_id in nodes if nodes[ node_id ][ "type" ] == "TSA"
+        for change in nodes[ node_id ][ "info" ][ 2 ]
+    }
+    # a gate is held open by the button press that opened it
+    for node_id in nodes:
+        info = nodes[ node_id ][ "info" ]
+        if nodes[ node_id ][ "type" ] == "A" and info[ 0 ] == "press_button":
+            _, t_open, t_close_start, _ = info[ 1 ]
+            for gate in value_chronicle.rigid_relations.opens[ info[ 2 ] ]:
+                assert (node_id, (t_open, t_close_start, "is_open", gate, True)) in persistences
+
+
+# checks that the constraints kept by the temporal network lead to its bounds and are connected to nodes
+# parameters:
+#   planner: planner that has just finished planning, its state is the final reference chronicle
+#   value_chronicle: value chronicle that was given to the planner
+# returns: nothing, raises AssertionError on the first problem found
+# assumptions: planning succeeded
+# limitations: which node added a constraint is only checked for how long a button press takes to open a gate
+def assert_constraints_valid(planner: IPyHOP, value_chronicle: ButtonMazeValueChronicle):
+    stn: TemporalNetwork = value_chronicle.temporal_network
+    nodes = planner.sol_tree.nodes
+    # one node id for each constraint, and nothing left over from backtracking
+    assert len( stn.constraint_lst ) == planner.state.temporal_constraints == len( planner.constraint_node_ids )
+    assert all( x in nodes for x in planner.constraint_node_ids )
+
+    # a network made from only the constraints has the same bounds
+    def bounds_of(network: TemporalNetwork) -> Dict:
+        return { tuple( sorted( x ) ): network.find_edge( *sorted( x ) )[ 2 ] for x in network.min_stn.edges }
+
+    remade_stn: TemporalNetwork = TemporalNetwork( stn.t_min, stn.t_max )
+    remade_stn.add_temporal_constraints_from( stn.constraint_lst )
+    assert bounds_of( remade_stn ) == bounds_of( stn )
+
+    constraints = set( zip( planner.constraint_node_ids, stn.constraint_lst ) )
+    for node_id in nodes:
+        info = nodes[ node_id ][ "info" ]
+        if nodes[ node_id ][ "type" ] == "A" and info[ 0 ] == "press_button":
+            t_start, t_open, _, _ = info[ 1 ]
+            assert (node_id, (t_open, "==", t_start, 1)) in constraints
+
+
 # checks a plan both against the planner's chronicle and against the rules of the maze
 # any valid plan is accepted, it does not have to be the shortest
 # parameters:
@@ -184,6 +259,12 @@ def assert_valid_plan(
         value_chronicle: ButtonMazeValueChronicle, goal_lst: List, current_time_point: int,
 ):
     assert sol_plan
+    # the times the planner keeps for its labels are the ones used in the returned plan
+    labeled_plan = planner.sol_plan
+    time_of: Dict[ int, int ] = planner.schedule_dict
+    assert { (x[ 0 ], tuple( time_of[ t ] for t in x[ 1 ] ), *x[ 2: ]) for x in labeled_plan } == set( sol_plan )
+    assert_node_ids_valid( planner, reference_chronicle, value_chronicle )
+    assert_constraints_valid( planner, value_chronicle )
     assert_chronicle_valid( planner, value_chronicle, goal_lst )
     assert_plan_executable( sol_plan, reference_chronicle, value_chronicle, current_time_point )
 

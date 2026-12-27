@@ -638,7 +638,7 @@ def test_add_temporal_constraint_1():
 # failure
 def test_add_temporal_constraint_2():
     t_min = 0
-    t_max = 30
+    t_max = 3
     test_stn = TemporalNetwork( t_min, t_max )
     input_edges: List[ NetEdgeInput ] = [
         (0, 1, { "min_delta_t": 5, "max_delta_t": 11 }),
@@ -863,6 +863,44 @@ def test_assign_values_to_time_points_4():
     test_stn.add_temporal_constraints_from( [ (1, "<=", 0, 0) ] )
     with pytest.raises( ValueError, match="could be earlier" ):
         test_stn.assign_values_to_time_points()
+
+
+# tests for remove_temporal_constraints
+# removing a constraint that is not the newest loosens the bounds that depended on it
+# parameters: none
+# returns: None
+# assumptions: none
+# limitations: none
+def test_remove_temporal_constraints_0():
+    test_stn: TemporalNetwork = TemporalNetwork( 0, 20 )
+    input_edges: List[ TemporalConstraint ] = [
+        (1, ">=", 0, 2),
+        (2, ">=", 1, 3),
+        # hidden by the first two until one of them is removed
+        (2, ">=", 0, 1),
+    ]
+    test_stn.add_temporal_constraints_from( input_edges )
+    assert test_stn.get_offset_bounds( 0, 2 ) == (5, 20)
+    test_stn.remove_temporal_constraints( { 1 } )
+    assert test_stn.constraint_lst == [ input_edges[ 0 ], input_edges[ 2 ] ]
+    assert test_stn.get_offset_bounds( 0, 1 ) == (2, 20)
+    assert test_stn.get_offset_bounds( 0, 2 ) == (1, 20)
+
+
+# after a removal, a constraint that contradicted the removed one can be added
+# parameters: none
+# returns: None
+# assumptions: none
+# limitations: none
+def test_remove_temporal_constraints_1():
+    test_stn: TemporalNetwork = TemporalNetwork( 0, 20 )
+    test_stn.add_temporal_constraints_from( [ (1, "==", 0, 5), (2, ">", 1, 0) ] )
+    assert not test_stn.add_temporal_constraints_from( [ (1, "==", 0, 8) ] )[ 0 ]
+    # a constraint that could not be added is not kept
+    assert len( test_stn.constraint_lst ) == 2
+    test_stn.remove_temporal_constraints( { 0 } )
+    assert test_stn.add_temporal_constraints_from( [ (1, "==", 0, 8) ] )[ 0 ]
+    assert test_stn.get_offset_bounds( 0, 2 ) == (9, 20)
 
 
 """

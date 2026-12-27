@@ -24,7 +24,16 @@ class ReferenceChronicle( Protocol ):
     t_ordered: List[ int ]
     t_unordered: List[ int ]
     persistences: Dict[ str, int ]
+    temporal_constraints: int
 
+    # parameters:
+    #   changes: number of change assertions in effect, by predicate
+    #   t_ordered: time point labels already placed in order, the last one is the current time point
+    #   t_unordered: time point labels still to be placed
+    #   persistences: number of persistence assertions in effect, by predicate
+    # returns: None
+    # assumptions: the numbers do not exceed the lengths of the lists in the value chronicle
+    # limitations: the number of temporal constraints starts at 0, make_chronicle_pair and IPyHOP.plan set it
     def __init__(
             self, changes: Dict[ str, int ],
             # t_now: int,
@@ -36,6 +45,8 @@ class ReferenceChronicle( Protocol ):
         self.t_ordered = t_ordered
         self.t_unordered = t_unordered
         self.persistences = persistences
+        # number of constraints in effect in the temporal network
+        self.temporal_constraints = 0
 
     def copy(self):
         return deepcopy( self )
@@ -136,11 +147,16 @@ class ChronicleInterface():
     def __init__(self):
         return
 
-    # given a time point and separation condition, removes the time point from unordered time points
-    # adds the time point to ordered time points, and updates the temporal network based
-    # on separation condition (== or <)
-    # returns a tuple where index 0 is a bool indicating success and index 1 is the temporal restoration tuple
-    # needed to undo stn changes (empty if fails)
+    # place a time point next in the order, either at the same time as the last ordered time point or after it
+    # parameters:
+    #   reference_chronicle: updated on success, the time point moves from t_unordered to t_ordered
+    #   value_chronicle: its temporal network is updated on success
+    #   time_point: label to place, has to be in t_unordered
+    #   separation_condition: "==" for the same time as the last ordered time point, "<" for later
+    # returns: tuple of a bool for success and the temporal restoration tuple that undoes the network changes, which is
+    #   empty on failure
+    # assumptions: t_ordered is not empty
+    # limitations: only tries the given separation condition
     def order_time_point(
             self, reference_chronicle: ReferenceChronicle, value_chronicle: ValueChronicle, time_point: int,
             separation_condition: str,
@@ -177,11 +193,25 @@ class ChronicleInterface():
             t_ordered.append( time_point )
             # remove time point from t_unordered
             t_unordered.remove( time_point )
+            reference_chronicle.temporal_constraints = len( stn.constraint_lst )
 
         return (success_flag, (node_add_lst, edge_add_lst, edge_remove_lst))
 
     # function that initializes a reference-value chronicle pair given the starting values of a chronicle
     # must additionally be given the classes that implement the chronicle protocols
+    # parameters:
+    #   ReferenceChronicleClass: class to use for the reference chronicle
+    #   ValueChronicleClass: class to use for the value chronicle
+    #   t_ordered: time point labels already placed in order, the last one is the current time point
+    #   t_unordered: time point labels still to be placed
+    #   changes: change assertions, by predicate
+    #   persistences: persistence assertions, by predicate
+    #   temporal_network: network with the constraints between all time points
+    #   domain_objects: objects of the domain, by type
+    #   rigid_relations: facts that never change, None if the value chronicle class does not take them
+    # returns: tuple of the reference chronicle and the value chronicle
+    # assumptions: every assertion and constraint given is in effect
+    # limitations: does not check that the assertions are consistent
     def make_chronicle_pair(
             self, ReferenceChronicleClass: Type[ ReferenceChronicle ], ValueChronicleClass: Type[ ValueChronicle ],
             t_ordered: List[ int ], t_unordered: List[ int ], changes: Dict[ str, List[ ObjectVarChange ] ],
@@ -208,6 +238,7 @@ class ChronicleInterface():
                 t_ordered, t_unordered,
                 persistences_len_dict,
         )
+        reference_chronicle.temporal_constraints = len( temporal_network.constraint_lst )
         return reference_chronicle, value_chronicle
 
     # call verify_object_assertion on every member of input list
@@ -374,6 +405,18 @@ class ChronicleInterface():
     # if non-empty will restore all built up changes in these
     # if all changes succeed will have updated restoration data structures and returns True
     # if any change fails will rollback everything (including preexisting changes in restoration data structures)
+    # parameters:
+    #   reference_chronicle: how much of value_chronicle is in effect, updated on success
+    #   value_chronicle: facts and temporal network, updated on success
+    #   change_assertion_lst: change assertions to add
+    #   persistence_assertion_lst: persistence assertions to add, each also adds the constraint start <= end
+    #   temporal_constraint_lst: temporal constraints to add
+    #   change_update_dict: number of changes in effect before the update, by predicate, None to start empty
+    #   persistence_update_dict: number of persistences in effect before the update, by predicate, None to start empty
+    #   temporal_restoration_tup: what is needed to undo the temporal network changes, None to start empty
+    # returns: True if everything was added, False if nothing was
+    # assumptions: new time points may not be earlier than the last ordered time point
+    # limitations: on failure, only constraints added by this call are taken off constraint_lst in the temporal network
     def update_chronicle(
             self,
             reference_chronicle: ReferenceChronicle,
@@ -400,6 +443,7 @@ class ChronicleInterface():
             (x[ 0 ], "<=", x[ 1 ], 0) for x in filter( lambda y: y[ 0 ] != y[ 1 ], persistence_assertion_lst )
         ]
         min_stn: TemporalNetwork = value_chronicle.temporal_network
+        original_constraint_count: int = len( min_stn.constraint_lst )
         # add temporal constraints included those from implied intervals
         print( "BEFORE TEMPORAL 0" )
         print( reference_chronicle )
@@ -442,6 +486,7 @@ class ChronicleInterface():
                             reference_chronicle, value_chronicle,
                             change_assertion_lst, change_update_dict,
                     ):
+                        reference_chronicle.temporal_constraints = len( min_stn.constraint_lst )
                         print( "AT RETURN" )
                         print( reference_chronicle )
                         return True
@@ -450,6 +495,7 @@ class ChronicleInterface():
                 reference_chronicle, value_chronicle, change_update_dict, persistence_update_dict,
                 temporal_restoration_tup,
         )
+        min_stn.forget_newest_constraints( original_constraint_count )
         return False
 
     # add list of change assertions to the state values and update indices as needed
