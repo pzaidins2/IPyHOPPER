@@ -4,6 +4,8 @@ File Description: unit testing for temporal blocks world domain
 """
 from typing import Dict, List, Tuple
 
+import pytest
+
 from examples.blocks_world.temporal.blocks_world_temporal_actions import Block, Surface, Table, \
     temporal_actions_instance
 from examples.blocks_world.temporal.blocks_world_temporal_methods import temporal_methods_instance
@@ -170,6 +172,37 @@ def test_goal_done_blocks_world():
     assert [ planner.sol_tree.nodes[ x ][ "info" ] for x in planner.sol_tree.nodes ] == [
         ('root',), (1, 'clear', 'A', True), ('TOC', 1), ('TOC', 0), 'VerifyGoal',
     ]
+
+
+# a goal that cannot be reached gives None instead of an empty plan, and there is nothing to repair
+# parameters: none
+# returns: None
+# assumptions: moving a block takes at least one time unit
+# limitations: none
+def test_unreachable_goal_blocks_world():
+    surfaces = [ Surface( x ) for x in [ "A", "B", "Table" ] ]
+    A, B = [ Block( x ) for x in surfaces[ :-1 ] ]
+    TABLE = Table( surfaces[ -1 ] )
+    stn: TemporalNetwork = TemporalNetwork( t_min=0, t_max=1 )
+    t_s, t_e = stn.get_n_new_time_point_labels( 2 )
+    # the goal is due immediately, so there is no time to move A
+    stn.add_temporal_constraints_from( [ (t_s, "==", t_e, 0) ] )
+    changes: Dict[ str, List[ ObjectVarChange ] ] = {
+        "is_on": [ (t_s, "is_on", A, B, True), (t_s, "is_on", B, TABLE, True) ],
+        "clear": [ (t_s, "clear", A, True), (t_s, "clear", TABLE, True) ],
+    }
+    reference_chronicle, value_chronicle = make_blocks_world_chronicle_pair(
+            [ t_s ], [ t_e ], changes, { "is_on": [ ], "clear": [ ] }, stn,
+            { "surfaces": surfaces, "table": [ TABLE ], "blocks": [ A, B ] },
+    )
+    planner = IPyHOP( temporal_methods_instance, temporal_actions_instance, verbose=3 )
+    sol_plan = planner.plan(
+            reference_chronicle, [ (t_e, "is_on", A, TABLE, True) ], value_chronicle=value_chronicle,
+    )
+    assert sol_plan is None
+    assert planner.schedule_dict is None
+    with pytest.raises( ValueError ):
+        planner.plan_repair( 1, [ ] )
 
 
 # completed multiple goals

@@ -443,7 +443,14 @@ def min_travel_time_via_buttons(
     return best
 
 
-# navigate recursive call with buttons
+# navigate recursive call with buttons, presses every button whose gate is closed on a path to the goal
+# parameters:
+#   reference_chronicle: how much of value_chronicle is currently in effect
+#   value_chronicle: facts, temporal network and maze layout, updated while a yielded option is in use
+#   temporal_goal: location to be at, as (time point label, "at", location, True)
+# returns: iterator of options, each a tuple of what is needed to undo it and its subgoals, empty if there are none
+# assumptions: each move takes one time unit, gates only have to be open at the start of a move through them
+# limitations: does not check that a gate stays open long enough to get through, that is left to the moves
 def tgm_navigate_with_button(
         reference_chronicle: ButtonMazeReferenceChronicle, value_chronicle: ButtonMazeValueChronicle,
         temporal_goal: AtGoal,
@@ -575,8 +582,8 @@ def tgm_navigate_with_button(
                     # (t_move_end, "==", t_now, 1),
                     # button press must be between t_now (included) and t_end (excluded)
                     *[ (t_now, "<=", x, 0) for x in button_start_time_points ],
+                    # gates may close before t_end, each move checks that its own gate is open when it starts
                     *[ (x, "<", t_e, 0) for x in button_start_time_points ],
-                    *[ (t_e, "<", x, 0) for x in gate_close_time_points ],
                     # gate opens
                     *[ (x[ 1 ], "==", x[ 0 ], 1) for x in zip( button_start_time_points, gate_open_time_points ) ],
                     # when gate is open for

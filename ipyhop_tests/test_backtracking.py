@@ -4,6 +4,9 @@ File Description: Backtracking Test File. Serves as a basic test for correct bac
 """
 
 # ******************************************    Libraries to be imported    ****************************************** #
+from examples.blocks_world.goal_based.blocks_world_actions import actions as blocks_actions
+from examples.blocks_world.goal_based.blocks_world_methods import methods as blocks_methods
+from examples.blocks_world.goal_based.blocks_world_problem import goal1a as blocks_goal, init_state_1 as blocks_state
 from ipyhop import Methods, Actions, State, IPyHOP
 
 
@@ -88,6 +91,39 @@ def test_backtracking():
     print( "First, the planner backtracks to use a different method for 'put_it'. \n"
            "But the solution it finds for 'put_it' doesn't satisfy the preconditions of the \n"
            "method for 'need1', making it backtrack to use a third method for 'put_it'.\n" )
+
+
+# printing less must not change the plan, also when steps fail and have to be retried
+# parameters: none
+# returns: None
+# assumptions: none
+# limitations: sets _verbose directly, because the constructor ignores its verbose parameter for now
+def test_verbosity_does_not_change_plan():
+    for verbosity in range( 4 ):
+        planner = IPyHOP( methods, actions )
+        planner._verbose = verbosity
+        plan = planner.plan( init_state, [ ('put_it',), ('need1',) ] )
+        assert plan == [ ('a_putv', 1), ('a_getv', 1), ('a_getv', 1) ]
+
+
+# a multigoal that has been achieved ends the search, with and without anything left to do
+# parameters: none
+# returns: None
+# assumptions: none
+# limitations: if the search does not end, neither does the test
+def test_achieved_multigoal():
+    planner = IPyHOP( blocks_methods, blocks_actions )
+    plan = planner.plan( blocks_state, [ blocks_goal ] )
+    assert plan == [
+        ('a_unstack', 'a', 'b'), ('a_putdown', 'a'), ('a_pickup', 'b'), ('a_stack', 'b', 'a'), ('a_pickup', 'c'),
+        ('a_stack', 'c', 'b'),
+    ]
+    achieved_state = planner.state
+    assert planner.plan( achieved_state, [ blocks_goal ] ) == [ ]
+    # picking up b is impossible, so the multigoal before it has to be given up
+    assert planner.plan( achieved_state, [ blocks_goal, ('a_pickup', 'b') ] ) is None
+
+
 def main():
     test_backtracking()
 

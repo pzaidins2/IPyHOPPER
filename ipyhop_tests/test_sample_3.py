@@ -23,6 +23,11 @@ methods.declare_task_methods('tm_3', [tm_3_1])
 
 
 # ******************************************        Main Program Start      ****************************************** #
+# there is no plan, tm_3 needs an action that can never follow tm_1
+# parameters: none
+# returns: None
+# assumptions: none
+# limitations: none
 def test_sample_3():
     print('\n\r', methods)
     print('\n\r', actions)
@@ -30,8 +35,7 @@ def test_sample_3():
 
     planner = IPyHOP(methods, actions)
     plan = planner.plan(init_state, [('tm_1',), ('tm_3',)], verbose=1)
-    exp_0 = []
-    assert plan == exp_0, "Result plan and expected plan are not same"
+    assert plan is None, "There should be no plan"
 
 def main():
     test_sample_3()

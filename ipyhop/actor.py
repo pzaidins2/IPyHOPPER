@@ -27,10 +27,16 @@ class Actor:
 
     # ******************************        Class Method Declaration        ****************************************** #
     """
-        Method that .
+        Method that plans for the to_do_list and executes the plan, replanning when an action fails.
 
         :param initial_state: An instance of State class representing the initial state.
         :param to_do_list: A list of tuples of strings representing tasks and goals that must be completed and achieved.
+        :param verbose: [Optional] An integer from 0 to 3 specifying the level of verbosity.
+        :return: The list of executed actions, or False if no plan was found.
+
+        Assumptions: the planning domain is atemporal.
+        Limitations: IPyHOP has no replan method at the moment, so replanning only works with IPyHOP_Old. IPyHOP_Old returns
+            an empty plan if planning fails, which is treated as success.
     """
     def complete_to_do(self, initial_state: State, to_do_list: List[Tuple[str]], verbose: Optional[int]=0) -> List[Tuple[str]]:
         # list of actions performed
@@ -57,7 +63,7 @@ class Actor:
         #         print("No Plan is possible")
         #     raise ("No plan is possible...")
         # original plan failed
-        if plan is False:
+        if plan is None:
             plan_impossible = True
         while not ( plan_impossible or plan_success ):
             # execute until success or failure

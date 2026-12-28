@@ -272,20 +272,27 @@ def assert_valid_plan(
 # plans a trip from location 0 to goal_loc in a maze with one button, at location 0
 # parameters:
 #   connections: one-way connections of the maze
-#   gates: connections that are gated, the button opens all of them for 10 time units
-#   goal_loc: location to reach within 5 time units
-# returns: tuple of the planner after planning and its value chronicle
-# assumptions: the goal can be reached in time
+#   gates: connections that are gated, the button opens all of them
+#   goal_loc: location to reach
+#   open_time: how long the gates stay open, in time units
+#   deadline: latest time to reach goal_loc
+#   has_plan: whether there should be a plan
+# returns: tuple of the planner after planning and its value chronicle, raises AssertionError if the plan is not
+# valid or
+#   if there is a plan although there should be none
+# assumptions: none
 # limitations: no patients
-def plan_trip(connections: List, gates: List, goal_loc: int) -> Tuple[ IPyHOP, ButtonMazeValueChronicle ]:
+def plan_trip(
+        connections: List, gates: List, goal_loc: int, open_time: int = 10, deadline: int = 5, has_plan: bool = True,
+) -> Tuple[ IPyHOP, ButtonMazeValueChronicle ]:
     locations = sorted( { x for connection in connections for x in connection } )
     rigid_relations = ButtonMazeRigidRelations(
             { "Red": 0 }, OrderedSet( connections ), { x: x in gates for x in connections }, { },
-            { x: "Red" for x in gates }, { "Red": 10 }, { },
+            { x: "Red" for x in gates }, { "Red": open_time }, { },
     )
     stn: TemporalNetwork = TemporalNetwork( 0, 40 )
     t_s, t_e = stn.get_n_new_time_point_labels( 2 )
-    stn.add_temporal_constraints_from( [ (t_e, ">", t_s, 0), (t_e, "<=", t_s, 5) ] )
+    stn.add_temporal_constraints_from( [ (t_e, ">", t_s, 0), (t_e, "<=", t_s, deadline) ] )
     reference_chronicle, value_chronicle = make_button_maze_chronicle_pair(
             [ t_s ], [ t_e ],
             {
@@ -298,8 +305,41 @@ def plan_trip(connections: List, gates: List, goal_loc: int) -> Tuple[ IPyHOP, B
             rigid_relations,
     )
     planner = IPyHOP( temporal_methods_instance, temporal_actions_instance )
-    assert planner.plan( reference_chronicle, [ (t_e, "at", goal_loc, True) ], value_chronicle=value_chronicle )
+    goal_lst: List[ TemporalGoal ] = [ (t_e, "at", goal_loc, True) ]
+    sol_plan = planner.plan( reference_chronicle, goal_lst, value_chronicle=value_chronicle )
+    if has_plan:
+        assert_valid_plan( planner, sol_plan, reference_chronicle, value_chronicle, goal_lst, t_s )
+    else:
+        assert sol_plan is None
     return planner, value_chronicle
+
+
+# the agent starts at the button, so the goal to be there already holds and must not be tried again forever
+# parameters: none
+# returns: None
+# assumptions: none
+# limitations: if the search does not end, neither does the test
+def test_goal_that_holds_is_not_retried_forever():
+    connections = [ (0, 1), (1, 0), (1, 2), (2, 1), (2, 3), (3, 2), (3, 4), (4, 3) ]
+    # there is time to spare, so the first choices can fail and have to be taken back
+    plan_trip( connections, [ (0, 1) ], 4, open_time=2, deadline=12 )
+    # the gate is only open at 1 and takes 2 time units to get to
+    plan_trip( connections, [ (2, 3) ], 3, open_time=0, deadline=3, has_plan=False )
+
+
+# the gate closes before the goal can be reached, which is fine because the agent is already through it
+# parameters: none
+# returns: None
+# assumptions: none
+# limitations: none
+def test_gate_closes_before_goal():
+    gate = (0, 1)
+    connections = [ gate, (1, 0), (1, 2), (2, 1), (2, 3), (3, 2), (3, 4), (4, 3) ]
+    planner, value_chronicle = plan_trip( connections, [ gate ], 4, open_time=2 )
+    time_of = planner.schedule_dict
+    closing_time = max( time_of[ x[ 0 ] ] for x in value_chronicle.changes[ "is_open" ] if not x[ -1 ] )
+    arrival_time = max( time_of[ x[ 0 ] ] for x in value_chronicle.changes[ "at" ] if x[ 2 ] == 4 and x[ -1 ] )
+    assert closing_time == 4 and arrival_time == 5
 
 
 # checks that the planner's data still fits together after the once-only part of plan_repair

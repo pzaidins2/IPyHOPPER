@@ -12,8 +12,7 @@ import re
 from copy import deepcopy
 from typing import Dict, Hashable, Iterator, List, Optional, Set, Tuple, Union, cast
 
-from networkx import DiGraph, ancestors, bfs_successors, dfs_preorder_nodes, dfs_successors, is_tree, neighbors, \
-    predecessor
+from networkx import DiGraph, ancestors, bfs_successors, dfs_preorder_nodes, dfs_successors, is_tree, neighbors
 
 from ipyhop.actions import Actions
 from ipyhop.chronicle import ChronicleInterface, ReferenceChronicle, RestorationTuple, ValueChronicle
@@ -122,7 +121,7 @@ class IPyHOP(object):
     # ******************************        Class Method Declaration        ****************************************** #
     def plan(self, state: State, task_list: _t_type, methods: _m_type = None, actions: _op_type = None,
              value_chronicle: Optional[ ValueChronicle ] = None, verbose: Optional[int] = None, initial_max_depth: Optional[int]=None,
-             depth_step_size: Optional[int]=None) -> Union[_p_type,bool]:
+             depth_step_size: Optional[int]=None) -> Optional[ List[ Tuple ] ]:
 
         """
         IPyHOP.plan(state_1, tasks) tells IPyHOP to find a plan for accomplishing the task_list (a list of tasks)
@@ -153,9 +152,9 @@ class IPyHOP(object):
             depth_step_size.
         :param depth_step_size: [Optional] How much to raise the depth limit after a failed attempt, None for a single
             attempt.
-        :return: The plan as a list of actions, or None if no plan was found. In a temporal plan the time point labels
-            are replaced by times. The time of each label is kept in self.schedule_dict, which is None after atemporal
-            planning or if no plan was found.
+        :return: The plan as a list of actions, or None if no plan was found. An empty list means that nothing has to be
+            done. In a temporal plan the time point labels are replaced by times. The time of each label
+            is kept in self.schedule_dict, which is None after atemporal planning or if no plan was found.
 
         Assumptions: for temporal planning, methods and actions are temporal, state is the reference chronicle that
             belongs to value_chronicle, and time point 0 is the first time point.
@@ -265,7 +264,12 @@ class IPyHOP(object):
                 print( "Increasing max depth to " + str( self.max_depth + self.depth_step_size ) )
             _id = self._add_nodes_and_edges( 0, self.task_list )
 
-        if not self.is_temporal and self.sol_tree.nodes[ 0 ][ 'status' ] != 'O':
+        # the search ends with an open root if it failed, an empty plan would look like there is nothing to do
+        if self.sol_tree.nodes[ 0 ][ 'status' ] == 'O':
+            print( "No valid plan found" )
+            return None
+
+        if not self.is_temporal:
             dfs_preorder_lst = [ *dfs_preorder_nodes( self.sol_tree, source=0 ) ]
             assert self.node_id_visit_order == dfs_preorder_lst
         if self.is_temporal:
@@ -862,7 +866,7 @@ class IPyHOP(object):
                             ) + ", has no next_node_id, preparing to select",
                     )
                     # print( "next_node_id was None" )
-                    need_new_curr_node = True
+                need_new_curr_node = True
             # some current nodes (as of now goals and tasks) will need multiple iterations to
             # exhaust all potential methods, here we check if a new current node should be set
             # or to use the old (same as previous iteration) current node again
@@ -1218,6 +1222,8 @@ class IPyHOP(object):
                     new_state = self.state.copy()
             if goal_done:
                 curr_node[ 'status' ] = 'C'
+                # no method was used, so there is nothing else to try here if a later step fails
+                curr_node[ 'exhausted_methods' ] = True
                 # if curr_node_id not in node_id_visit_order:
                 node_id_visit_order.append( curr_node_id )
                 subgoals = [ ]
@@ -1329,6 +1335,8 @@ class IPyHOP(object):
                                     )
                         if subgoals is not None:
                             curr_node[ 'status' ] = 'C'
+                            # may still be set from an earlier visit where the goal already held
+                            curr_node[ 'exhausted_methods' ] = False
                             # if curr_node_id not in node_id_visit_order:
                             node_id_visit_order.append( curr_node_id )
                             self.state = new_state.copy()
@@ -1360,6 +1368,9 @@ class IPyHOP(object):
             unachieved_goals = self._goals_not_achieved(curr_node_id)
             if not unachieved_goals:
                 curr_node['status'] = "C"
+                # no method was used, so there is nothing else to try here if a later step fails
+                curr_node[ 'exhausted_methods' ] = True
+                node_id_visit_order.append( curr_node_id )
                 subgoals = []
                 if verbose > 2:
                     print('Iteration {}, MultiGoal {} already achieved'.format(_iter, repr(curr_node_info)))
@@ -1388,6 +1399,8 @@ class IPyHOP(object):
                                 curr_node[ 'selected_method_instances' ] = method( self.state.copy(), curr_node_info )
                         if subgoals is not None:
                             curr_node[ 'status' ] = 'C'
+                            # may still be set from an earlier visit where the multigoal already held
+                            curr_node[ 'exhausted_methods' ] = False
                             # if curr_node_id not in node_id_visit_order:
                             node_id_visit_order.append( curr_node_id )
                             _id = self._add_nodes_and_edges( curr_node_id, subgoals )
@@ -1471,7 +1484,7 @@ class IPyHOP(object):
                 backtrack()
 
         elif curr_node['type'] == 'VM':
-            parent_node_id = predecessor( sol_tree, curr_node_id )
+            parent_node_id = next( sol_tree.predecessors( curr_node_id ) )
             unachieved_goals = self._goals_not_achieved(parent_node_id)
             if not unachieved_goals:
                 curr_node['status'] = "C"

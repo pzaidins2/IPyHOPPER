@@ -14,6 +14,14 @@ from ipyhop import IPyHOP
 
 # ******************************************        Main Program Start      ****************************************** #
 def main():
+    """
+    Plans for the example problems and checks the plans.
+
+    :return: None
+
+    Assumptions: none
+    Limitations: stops at the first plan that is not as expected
+    """
     print(methods)
     print(actions)
     planner = IPyHOP(methods, actions)
@@ -26,13 +34,13 @@ def main():
 
     print('- these should fail:')
     plan = planner.plan(init_state_1, [('a_pickup', 'a')], verbose=3)
-    assert plan == [], "Result plan and expected plan are not same"
+    assert plan is None, "There should be no plan"
     print('Plan: ', plan, '\n')
     plan = planner.plan(init_state_1, [('a_pickup', 'b')], verbose=3)
-    assert plan == [], "Result plan and expected plan are not same"
+    assert plan is None, "There should be no plan"
     print('Plan: ', plan, '\n')
     plan = planner.plan(init_state_1, [('get', 'b')], verbose=3)
-    assert plan == [], "Result plan and expected plan are not same"
+    assert plan is None, "There should be no plan"
     print('Plan: ', plan, '\n')
 
     print('- these should succeed:')
@@ -126,7 +134,7 @@ def main():
 
     print("""\n=== This time it should fail.===\n""")
     plan = planner_2.plan(init_state_1, [('get', 'b')], verbose=2)
-    assert plan == [], "Result plan and expected plan are not same"
+    assert plan is None, "There should be no plan"
     print('Plan: ', plan, '\n')
 
 
