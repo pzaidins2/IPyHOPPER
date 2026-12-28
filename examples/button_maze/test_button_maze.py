@@ -4,6 +4,7 @@ File Description: unit testing for temporal blocks world domain
 """
 from typing import Collection, Dict, List, Tuple
 
+from networkx import descendants
 from ordered_set import OrderedSet
 
 from examples.button_maze.button_maze_actions import Button, ButtonMazeReferenceChronicle, ButtonMazeRigidRelations, \
@@ -269,14 +270,16 @@ def assert_valid_plan(
     assert_plan_executable( sol_plan, reference_chronicle, value_chronicle, current_time_point )
 
 
-# plans a trip from location 0 to goal_loc in a maze with one button, at location 0
+# plans a trip from location 0 to goal_loc in a maze with the button Red at location 0 and possibly a second one, Blue
 # parameters:
 #   connections: one-way connections of the maze
-#   gates: connections that are gated, the button opens all of them
+#   gates: connections that are gated and opened by Red
 #   goal_loc: location to reach
 #   open_time: how long the gates stay open, in time units
 #   deadline: latest time to reach goal_loc
 #   has_plan: whether there should be a plan
+#   blue_gates: connections that are gated and opened by Blue, empty if there is no such button
+#   blue_loc: location of the button Blue
 # returns: tuple of the planner after planning and its value chronicle, raises AssertionError if the plan is not
 # valid or
 #   if there is a plan although there should be none
@@ -284,11 +287,14 @@ def assert_valid_plan(
 # limitations: no patients
 def plan_trip(
         connections: List, gates: List, goal_loc: int, open_time: int = 10, deadline: int = 5, has_plan: bool = True,
+        blue_gates: Tuple = (), blue_loc: int = 0,
 ) -> Tuple[ IPyHOP, ButtonMazeValueChronicle ]:
     locations = sorted( { x for connection in connections for x in connection } )
+    opened_by = { **{ x: "Red" for x in gates }, **{ x: "Blue" for x in blue_gates } }
+    button_at = { "Red": 0, "Blue": blue_loc } if blue_gates else { "Red": 0 }
     rigid_relations = ButtonMazeRigidRelations(
-            { "Red": 0 }, OrderedSet( connections ), { x: x in gates for x in connections }, { },
-            { x: "Red" for x in gates }, { "Red": open_time }, { },
+            button_at, OrderedSet( connections ), { x: x in opened_by for x in connections }, { },
+            opened_by, { x: open_time for x in button_at }, { },
     )
     stn: TemporalNetwork = TemporalNetwork( 0, 40 )
     t_s, t_e = stn.get_n_new_time_point_labels( 2 )
@@ -297,11 +303,11 @@ def plan_trip(
             [ t_s ], [ t_e ],
             {
                 "at": [ (t_s, "at", x, x == 0) for x in locations ],
-                "is_open": [ (t_s, "is_open", x, False) for x in gates ],
+                "is_open": [ (t_s, "is_open", x, False) for x in opened_by ],
                 "is_stable": [ ],
             },
             { "at": [ ], "is_open": [ ], "is_stable": [ ] },
-            stn, { "locations": locations, "connections": connections, "patients": [ ], "buttons": [ "Red" ] },
+            stn, { "locations": locations, "connections": connections, "patients": [ ], "buttons": [ *button_at ] },
             rigid_relations,
     )
     planner = IPyHOP( temporal_methods_instance, temporal_actions_instance )
@@ -325,6 +331,19 @@ def test_goal_that_holds_is_not_retried_forever():
     plan_trip( connections, [ (0, 1) ], 4, open_time=2, deadline=12 )
     # the gate is only open at 1 and takes 2 time units to get to
     plan_trip( connections, [ (2, 3) ], 3, open_time=0, deadline=3, has_plan=False )
+
+
+# the button for the last gate is behind the gate of the other button, so both have to be pressed
+# parameters: none
+# returns: None
+# assumptions: none
+# limitations: none
+def test_button_behind_other_gate():
+    red_gates, blue_gates = [ (0, 2), (2, 0) ], ((0, 1), (1, 0))
+    planner, _ = plan_trip(
+            [ *red_gates, *blue_gates ], red_gates, 1, open_time=2, deadline=7, blue_gates=blue_gates, blue_loc=2,
+    )
+    assert { x[ 2 ] for x in planner.sol_plan if x[ 0 ] == "press_button" } == { "Red", "Blue" }
 
 
 # the gate closes before the goal can be reached, which is fine because the agent is already through it
@@ -544,6 +563,150 @@ def test_plan_repair_goal_due_now():
     assert { (time_of[ x[ 0 ] ], x[ -1 ]) for x in value_chronicle.changes[ "at" ] if x[ 2 ] == 1 } == {
         (0, False), (2, False)
     }
+
+
+# unrefines nodes after plan_repair and checks that the planner's data still fits together
+# parameters:
+#   planner: planner after plan_repair
+#   value_chronicle: its value chronicle
+#   node_ids: ids of the nodes to unrefine
+# returns: ids of the nodes that were unrefined, raises AssertionError on the first problem found
+# assumptions: none
+# limitations: does not check whether what is kept is still supported
+def assert_unrefined(planner: IPyHOP, value_chronicle: ButtonMazeValueChronicle, node_ids: set) -> set:
+    # assertions that belong to the root, which are protected
+    def protected() -> List:
+        return [
+            x for owner_ids, assertions in (
+                (planner.change_node_ids, value_chronicle.changes),
+                (planner.persistence_node_ids, value_chronicle.persistences),
+            ) for k in assertions for i, x in zip( owner_ids[ k ], assertions[ k ] ) if i == 0
+        ]
+
+    old_protected = protected()
+    unrefined_ids = planner._unrefine_nodes( node_ids )
+    assert protected() == old_protected
+
+    # unrefined nodes are open, have nothing below them and own nothing
+    nodes, state = planner.sol_tree.nodes, planner.state
+    assert all( nodes[ x ][ "status" ] == "O" and not [ *planner.sol_tree.successors( x ) ] for x in unrefined_ids )
+    owner_ids = { *planner.constraint_node_ids }
+    for ids in (planner.change_node_ids, planner.persistence_node_ids):
+        owner_ids.update( x for k in ids for x in ids[ k ] )
+    assert owner_ids <= { *nodes } - unrefined_ids
+
+    # the network, the order, the schedule and the TOC nodes all have the same time points
+    stn: TemporalNetwork = value_chronicle.temporal_network
+    assert { *stn.min_stn.nodes } == { *planner.schedule_dict } == { *state.t_ordered, *state.t_unordered }
+    for status, time_points in (("C", state.t_ordered), ("O", state.t_unordered)):
+        assert sorted( time_points ) == sorted(
+                nodes[ x ][ "info" ][ 1 ] for x in nodes
+                if nodes[ x ][ "type" ] == "TOC" and nodes[ x ][ "status" ] == status
+        )
+    assert state.temporal_constraints == len( stn.constraint_lst ) == len( planner.constraint_node_ids )
+    for k, n in state.changes.items():
+        assert n == len( value_chronicle.changes[ k ] ) == len( planner.change_node_ids[ k ] )
+    for k, n in state.persistences.items():
+        assert n == len( value_chronicle.persistences[ k ] ) == len( planner.persistence_node_ids[ k ] )
+    return unrefined_ids
+
+
+# an unrefined goal is only bound by its deadline, although it was reached before the gate closed in the old plan
+# parameters: none
+# returns: None
+# assumptions: the plan presses the button at 0, so the gate is open from 1 to 9 and closed again at 10
+# limitations: none
+def test_unrefine_original_goal():
+    gate = (0, 1)
+    planner, value_chronicle = plan_trip( [ gate, (1, 2), (2, 3) ], [ gate ], 3, open_time=8, deadline=12 )
+    nodes = planner.sol_tree.nodes
+    goal_id = next( x for x in planner.sol_tree.successors( 0 ) if nodes[ x ][ "type" ] == "G" )
+    goal_time_point = nodes[ goal_id ][ "info" ][ 0 ]
+    assert planner.plan_repair( 2, [ ] ) == set()
+    # still tied to the last move, which arrives at 4
+    assert value_chronicle.temporal_network.get_offset_bounds( 0, goal_time_point )[ 1 ] == 4
+    assert assert_unrefined( planner, value_chronicle, { goal_id } ) == { goal_id }
+    assert value_chronicle.temporal_network.get_offset_bounds( 0, goal_time_point )[ 1 ] == 12
+    # the button was already pressed, so the gate still closes at the same time
+    time_of = planner.schedule_dict
+    closing = { x[ 0 ] for x in value_chronicle.changes[ "is_open" ] if x[ 0 ] != 0 and not x[ -1 ] }
+    assert { time_of[ x ] for x in closing } == { 10 }
+    assert all( value_chronicle.temporal_network.get_offset_bounds( 0, x ) == (10, 10) for x in closing )
+
+
+# started actions are replaced by their parent, and nodes below another chosen one are left out
+# parameters: none
+# returns: None
+# assumptions: the plan presses the button at 0 and moves at 1, 2 and 3, so the gate is open from 1 to 9
+# limitations: none
+def test_unrefine_chosen_nodes():
+    gate = (0, 1)
+    # what to unrefine, by the move or its parent goal, and whether that parent goal is the expected result
+    for move, use_parent, add_original_goal, expect_parent in (
+            ((1, 2), False, False, True),
+            ((2, 3), False, False, False),
+            ((2, 3), True, False, True),
+            ((2, 3), True, True, False),
+    ):
+        planner, value_chronicle = plan_trip( [ gate, (1, 2), (2, 3) ], [ gate ], 3, open_time=8, deadline=12 )
+        nodes = planner.sol_tree.nodes
+        original_goal_id = next( x for x in planner.sol_tree.successors( 0 ) if nodes[ x ][ "type" ] == "G" )
+        move_id = next( x for x in nodes if nodes[ x ][ "type" ] == "A" and nodes[ x ][ "info" ][ 2: ] == move )
+        parent_id = next( planner.sol_tree.predecessors( move_id ) )
+        node_ids = { parent_id if use_parent else move_id } | ({ original_goal_id } if add_original_goal else set())
+        planner.plan_repair( 2, [ ] )
+        expected_id = original_goal_id if add_original_goal else parent_id if expect_parent else move_id
+        assert assert_unrefined( planner, value_chronicle, node_ids ) == { expected_id }
+        if expect_parent:
+            # kept nodes use the time point of this goal too, so it still has to come before the gate starts to close at 9
+            goal_time_point = nodes[ parent_id ][ "info" ][ 0 ]
+            assert value_chronicle.temporal_network.get_offset_bounds( 0, goal_time_point )[ 1 ] == 8
+
+
+# a kept action starts at a time point that an unrefined goal introduced, and kept assertions stay protected
+# parameters:
+#   monkeypatch: pytest fixture, used to get the planner of the test with two patients
+# returns: None
+# assumptions: in the plan for two patients, some action starts at a time point introduced for another goal
+# limitations: only unrefines the first goal for which this is the case
+def test_unrefine_keeps_used_time_points(monkeypatch):
+    planners: List[ IPyHOP ] = [ ]
+    original_plan = IPyHOP.plan
+
+    def remembered_plan(self, *args, **kwargs):
+        planners.append( self )
+        return original_plan( self, *args, **kwargs )
+
+    monkeypatch.setattr( IPyHOP, "plan", remembered_plan )
+    test_2_buttons_2_patients()
+    planner = planners[ 0 ]
+    value_chronicle = planner.value_chronicle
+    stn: TemporalNetwork = value_chronicle.temporal_network
+    planner.plan_repair( 3, [ ] )
+    nodes = planner.sol_tree.nodes
+
+    # time points introduced below a goal at which an action from elsewhere starts
+    def shared_time_points(goal_id: int) -> set:
+        below = descendants( planner.sol_tree, goal_id )
+        starts = { nodes[ x ][ "info" ][ 1 ][ 0 ] for x in nodes if nodes[ x ][ "type" ] == "A" and x not in below }
+        return starts & { nodes[ x ][ "info" ][ 1 ] for x in below if nodes[ x ][ "type" ] == "TOC" }
+
+    goal_id = next( x for x in nodes if nodes[ x ][ "type" ] == "G" and shared_time_points( x ) )
+    kept_time_points = shared_time_points( goal_id )
+    assert_unrefined( planner, value_chronicle, { goal_id } )
+    assert kept_time_points <= { *planner.state.t_unordered }
+
+    # kept assertions as (start, end, fact, bool), a change starts and ends at the same time point
+    kept_lst = [ (x[ 0 ], x[ 0 ], x[ 1:-1 ], x[ -1 ]) for v in value_chronicle.changes.values() for x in v ]
+    kept_lst += [ (x[ 0 ], x[ 1 ], x[ 2:-1 ], x[ -1 ]) for v in value_chronicle.persistences.values() for x in v ]
+    contradictions = [
+        (x, y) for i, x in enumerate( kept_lst ) for y in kept_lst[ i + 1: ] if x[ 2 ] == y[ 2 ] and x[ 3 ] != y[ 3 ]
+    ]
+    assert contradictions
+    assert all(
+            stn.is_strictly_less_than( x[ 1 ], y[ 0 ] ) or stn.is_strictly_less_than( y[ 1 ], x[ 0 ] )
+            for x, y in contradictions
+    )
 
 
 # empty

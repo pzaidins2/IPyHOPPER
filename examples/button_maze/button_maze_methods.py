@@ -2,8 +2,9 @@
 """
 File Description: methods for temporal variant of blocksworld domain. Actions have duration and may be concurrent
 """
+from collections import deque
 from itertools import permutations
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Deque, Dict, FrozenSet, Iterator, List, Optional, Tuple
 
 import networkx as nx
 
@@ -405,6 +406,7 @@ def tgm_navigate_base(
 
 
 # least travel time from start_loc to goal_loc that visits the location of every given button on the way
+# any other button may be visited too, because a given button can be behind the gate of another one
 # a gate can be used if it is open or planned to be open at any time, or once its button has been visited
 # parameters:
 #   reference_chronicle: how much of value_chronicle is currently in effect
@@ -415,7 +417,7 @@ def tgm_navigate_base(
 # returns: travel time in time units, or None if there is no such trip
 # assumptions: each move takes one time unit, pressing a button does not delay the agent
 # limitations: ignores how long gates stay open, so the real trip can take longer but never less
-#              tries every order of the buttons, so it is slow for many buttons
+#              looks at every set of visited buttons in the worst case, so it is slow for many buttons
 def min_travel_time_via_buttons(
         reference_chronicle: ButtonMazeReferenceChronicle, value_chronicle: ButtonMazeValueChronicle,
         start_loc: Location, goal_loc: Location, button_lst: List[ Button ],
@@ -424,23 +426,29 @@ def min_travel_time_via_buttons(
     changes = value_chronicle.changes[ "is_open" ][ :reference_chronicle.changes[ "is_open" ] ]
     persistences = value_chronicle.persistences[ "is_open" ][ :reference_chronicle.persistences[ "is_open" ] ]
     maybe_open = { x[ 2 ] for x in changes if x[ -1 ] } | { x[ 3 ] for x in persistences if x[ -1 ] }
-    best: Optional[ int ] = None
-    for ordering in permutations( button_lst ):
-        total: int = 0
-        curr_loc: Location = start_loc
-        stops: List[ Location ] = [ *[ rigid_relations.button_at[ x ] for x in ordering ], goal_loc ]
-        for i, next_loc in enumerate( stops ):
-            # buttons before this stop have been visited
-            distance = passable_travel_times( rigid_relations, curr_loc, maybe_open, ordering[ :i ] )
-            if next_loc not in distance:
-                break
-            total += distance[ next_loc ]
-            curr_loc = next_loc
-        else:
-            # every stop was reachable
-            if best is None or total < best:
-                best = total
-    return best
+
+    # buttons visited after arriving at loc
+    def visit(loc: Location, visited: FrozenSet[ Button ]) -> FrozenSet[ Button ]:
+        return visited | { x for x, button_loc in rigid_relations.button_at.items() if button_loc == loc }
+
+    # breadth first, so the first time a location is reached with a set of visited buttons is the earliest
+    start: Tuple[ Location, FrozenSet[ Button ] ] = (start_loc, visit( start_loc, frozenset() ))
+    travel_time: Dict[ Tuple[ Location, FrozenSet[ Button ] ], int ] = { start: 0 }
+    queue: Deque[ Tuple[ Location, FrozenSet[ Button ] ] ] = deque( [ start ] )
+    while queue:
+        curr = queue.popleft()
+        curr_loc, visited = curr
+        if curr_loc == goal_loc and visited.issuperset( button_lst ):
+            return travel_time[ curr ]
+        for connection in rigid_relations.connection_graph.edges( curr_loc ):
+            if (not rigid_relations.is_gated[ connection ] or connection in maybe_open or
+                    rigid_relations.opened_by[ connection ] in visited):
+                next_loc: Location = connection[ 1 ]
+                following = (next_loc, visit( next_loc, visited ))
+                if following not in travel_time:
+                    travel_time[ following ] = travel_time[ curr ] + 1
+                    queue.append( following )
+    return None
 
 
 # navigate recursive call with buttons, presses every button whose gate is closed on a path to the goal

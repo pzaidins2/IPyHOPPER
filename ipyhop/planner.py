@@ -12,7 +12,8 @@ import re
 from copy import deepcopy
 from typing import Dict, Hashable, Iterator, List, Optional, Set, Tuple, Union, cast
 
-from networkx import DiGraph, ancestors, bfs_successors, dfs_preorder_nodes, dfs_successors, is_tree, neighbors
+from networkx import DiGraph, ancestors, bfs_successors, descendants, dfs_preorder_nodes, dfs_successors, is_tree, \
+    neighbors
 
 from ipyhop.actions import Actions
 from ipyhop.chronicle import ChronicleInterface, ReferenceChronicle, RestorationTuple, ValueChronicle
@@ -556,7 +557,7 @@ class IPyHOP(object):
 
     # ******************************        Class Method Declaration        ****************************************** #
     # repair the last temporal plan after something unexpected was observed, changes the chronicle in place
-    # UNFINISHED: only does the part that is needed once per repair, it does not replan yet
+    # UNFINISHED: only does the part that is needed once per repair, it does not repair the broken nodes yet
     # parameters:
     #   current_time: time at which repair starts, has to be later than t_min of the temporal network
     #   observation_lst: facts observed at current_time, as (predicate, *args, bool)
@@ -779,6 +780,127 @@ class IPyHOP(object):
                 )
 
         return broken_ids
+
+    # ******************************        Class Method Declaration        ****************************************** #
+    # remove everything below the given nodes and what they added to the chronicle, and open them for planning again
+    # this is removeDescendants and unrefineNodes of the repair pseudocode (slide 15), the planner is not called
+    # parameters:
+    #   node_ids: ids of the nodes to unrefine, actions or goals
+    # returns: ids of the nodes that were unrefined, which differ from node_ids in two ways
+    #   a node below another one is left out, because it is removed
+    #   an action that should have started by now is replaced by its parent, because it cannot be done in the past
+    # assumptions: plan_repair was called for the current plan, so protected facts belong to the root
+    # limitations: a time point that a removed node introduced stays if a kept assertion uses it, but without the
+    #   constraints of the removed node, so only its place in the old order is left
+    #   does not check whether what is kept is still supported, the new decompositions may support it again
+    #   the order of later time points used by kept nodes stays, so some repairs are only possible higher up in the tree
+    #   an action directly below the root has no parent to replace it with
+    #   cannot be undone
+    def _unrefine_nodes( self, node_ids: Set[ int ] ) -> Set[ int ]:
+        sol_tree: DiGraph = self.sol_tree
+        nodes = sol_tree.nodes
+        state: ReferenceChronicle = self.state
+        # scheduled time of every time point label in the old plan
+        time_of: Dict[ int, int ] = self.schedule_dict
+        current_time: int = time_of[ state.t_ordered[ -1 ] ]
+
+        chosen_ids: Set[ int ] = set()
+        for node_id in node_ids:
+            parent_id: int = next( sol_tree.predecessors( node_id ) )
+            is_action: bool = nodes[ node_id ][ "type" ] == "A"
+            if is_action and parent_id != 0 and time_of[ nodes[ node_id ][ "info" ][ 1 ][ 0 ] ] <= current_time:
+                chosen_ids.add( parent_id )
+            else:
+                chosen_ids.add( node_id )
+        below_ids: Set[ int ] = { y for x in chosen_ids for y in descendants( sol_tree, x ) }
+        chosen_ids -= below_ids
+        removed_owner_ids: Set[ int ] = chosen_ids | below_ids
+        removed_time_points: Set[ int ] = {
+            nodes[ x ][ "info" ][ 1 ] for x in below_ids if nodes[ x ][ "type" ] == "TOC"
+        }
+
+        # remove assertions, and collect the time points that the remaining ones use
+        value_chronicle: ValueChronicle = self.value_chronicle
+        used_time_points: Set[ int ] = set()
+        # a change has one time point, a persistence has a start and an end
+        for assertions, owner_ids, counts, time_point_count in (
+                (value_chronicle.changes, self.change_node_ids, state.changes, 1),
+                (value_chronicle.persistences, self.persistence_node_ids, state.persistences, 2),
+        ):
+            for predicate, assertion_lst in assertions.items():
+                kept_lst: List[ Tuple ] = [
+                    x for x in zip( owner_ids[ predicate ], assertion_lst ) if x[ 0 ] not in removed_owner_ids
+                ]
+                owner_ids[ predicate ] = [ x[ 0 ] for x in kept_lst ]
+                assertion_lst[ : ] = [ x[ 1 ] for x in kept_lst ]
+                counts[ predicate ] = len( kept_lst )
+                used_time_points.update( t for _, x in kept_lst for t in x[ :time_point_count ] )
+
+        # a kept action can start at a time point that a removed node introduced, so that time point has to stay
+        for node_id in [ *below_ids ]:
+            if nodes[ node_id ][ "type" ] == "TOC" and nodes[ node_id ][ "info" ][ 1 ] in used_time_points:
+                sol_tree.remove_edge( next( sol_tree.predecessors( node_id ) ), node_id )
+                sol_tree.add_edge( 0, node_id )
+                nodes[ node_id ][ "depth" ] = 1
+                below_ids.remove( node_id )
+        removed_time_points -= used_time_points
+
+        # remove constraints, any that mentions a removed time point would keep it in the network
+        # the old order of later time points goes as well, the part that is still needed is added again below
+        stn: TemporalNetwork = value_chronicle.temporal_network
+        later_toc_ids: Dict[ int, int ] = {
+            nodes[ x ][ "info" ][ 1 ]: x for x in nodes
+            if nodes[ x ][ "type" ] == "TOC" and nodes[ x ][ "status" ] == "O" and x not in below_ids
+        }
+        removed_owner_ids |= set( later_toc_ids.values() )
+        removed_indices: Set[ int ] = {
+            i for i, (node_id, x) in enumerate( zip( self.constraint_node_ids, stn.constraint_lst ) )
+            if node_id in removed_owner_ids or x[ 0 ] in removed_time_points or x[ 2 ] in removed_time_points
+        }
+        self.constraint_node_ids = [ x for i, x in enumerate( self.constraint_node_ids ) if i not in removed_indices ]
+        stn.remove_temporal_constraints( removed_indices )
+
+        # kept nodes may rely on the order of the time points they use without having added a constraint for it
+        # constraints of the root do not count, otherwise a deadline would tie its goal to the old order
+        for node_id, constraint in zip( self.constraint_node_ids, stn.constraint_lst ):
+            if node_id != 0 and nodes[ node_id ][ "type" ] != "TOC":
+                used_time_points.update( (constraint[ 0 ], constraint[ 2 ]) )
+        later_lst: List[ int ] = sorted( used_time_points & later_toc_ids.keys(), key=lambda x: time_of[ x ] )
+        order_constraint_lst: List[ TemporalConstraint ] = [
+            (x, "==" if time_of[ x ] == time_of[ y ] else "<", y, 0)
+            for x, y in zip( [ state.t_ordered[ -1 ], *later_lst ], later_lst )
+        ]
+        success_flag: bool = stn.add_temporal_constraints_from( order_constraint_lst )[ 0 ]
+        assert success_flag, "the old order does not satisfy the temporal network"
+        self.constraint_node_ids += [ later_toc_ids[ x ] for x in later_lst ]
+        state.temporal_constraints = len( stn.constraint_lst )
+
+        # remove the old decompositions, which are all nodes below the chosen ones, and their time points
+        sol_tree.remove_nodes_from( below_ids )
+        state.t_unordered = [ x for x in state.t_unordered if x not in removed_time_points ]
+        for time_point in removed_time_points:
+            del time_of[ time_point ]
+
+        # the chosen nodes themselves stay, open them so that the planner can decompose them again
+        # their constraints were removed above, undoing them again with the old restoration tuple would damage the network
+        for node_id in chosen_ids:
+            node = nodes[ node_id ]
+            node.update(
+                    status="O", state=None, next_node_id_iter=None, next_node_id=None, temporal_restoration_tuple=None,
+            )
+            if node[ "type" ] == "G":
+                node.update(
+                        selected_method=None, available_methods=[ *node[ "methods" ] ], selected_method_instances=None,
+                        exhausted_methods=False,
+                )
+            else:
+                node[ "temporal_singleton_action_lst" ] = None
+
+        # start from the root as plan() does, so nodes from before the repair cannot be backtracked into
+        self.node_id_visit_order = [ 0 ]
+        nodes[ 0 ].update( next_node_id_iter=None, next_node_id=None, state=state.copy() )
+
+        return chosen_ids
 
     # ******************************        Class Method Declaration        ****************************************** #
     def _planning(self, root_node_id):
