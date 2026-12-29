@@ -556,8 +556,62 @@ class IPyHOP(object):
                     break
 
     # ******************************        Class Method Declaration        ****************************************** #
-    # repair the last temporal plan after something unexpected was observed, changes the chronicle in place
-    # UNFINISHED: only does the part that is needed once per repair, it does not repair the broken nodes yet
+    # repair the last temporal plan after something unexpected was observed, with a single repair iteration
+    # undoes what is below the broken nodes, keeps all other choices, and searches for new decompositions
+    # parameters:
+    #   current_time: time value at which repair starts, has to be later than t_min of the temporal network
+    #   observation_lst: facts observed at current_time, as (predicate, *args, bool)
+    # returns: the actions that have not started yet with their times, sorted by start, an empty list if nothing is left
+    #   to do
+    #   None if no plan repair exists within the classes of repair this function can produce, see
+    #   .claude/repair_classes.md
+    # assumptions: those of _prepare_repair
+    # limitations: does not move up in the tree if the search fails
+    #   can only be used once per plan, and the old plan is lost if no repair is found
+    #   the search is not bounded, so a problem without a repair can take very long
+    def plan_repair( self, current_time: int, observation_lst: List[ Tuple ] ) -> Optional[ List[ Tuple ] ]:
+        broken_ids: Set[ int ] = self._prepare_repair( current_time, observation_lst )
+        nodes = self.sol_tree.nodes
+
+        # remember what should have started by now, because the result only lists what is still to be done
+        # broken actions among these need no special care, they are removed when their parent's method is undone
+        started_ids: Set[ int ] = {
+            x for x in nodes if nodes[ x ][ "type" ] == "A" and
+            self.schedule_dict[ nodes[ x ][ "info" ][ 1 ][ 0 ] ] <= current_time
+        }
+
+        if broken_ids:
+            self._unrefine_nodes( broken_ids )
+            self.iterations += self._planning( 0 )
+
+            # the search only checks what it adds, so its result can take away the support of a kept choice
+            # such a result is not a repair, reopen the last node as if it had failed and search for the next result
+            # the root is closed (C) as long as the search has a result, and open (O) once every option has failed
+            while nodes[ 0 ][ "status" ] == "C" and self._unsupported_ids():
+                self._backtrack( closed_node_backtrack=True )
+                self.iterations += self._planning( 0 )
+
+            if nodes[ 0 ][ "status" ] == "O":
+                # the times of the old plan must not be mistaken for those of a repaired one
+                self.schedule_dict = None
+                self.sol_plan = [ ]
+                return None
+
+        # kept actions can run at other times than before, so all times are worked out again
+        self.schedule_dict = self.value_chronicle.temporal_network.assign_values_to_time_points()
+        # sol_plan keeps the labels, as after plan()
+        self.sol_plan = [
+            nodes[ x ][ "info" ] for x in nodes if nodes[ x ][ "type" ] == "A" and x not in started_ids
+        ]
+        # an action is (name, labels, *args), exchange its labels for their time values
+        scheduled_plan: List[ Tuple ] = [
+            (x[ 0 ], tuple( self.schedule_dict[ t ] for t in x[ 1 ] ), *x[ 2: ]) for x in self.sol_plan
+        ]
+        return sorted( scheduled_plan, key=lambda x: x[ 1 ] )
+
+    # ******************************        Class Method Declaration        ****************************************** #
+    # prepare the last temporal plan for repair after something unexpected was observed, changes the chronicle in place
+    # only does the part that is needed once per repair, it does not repair the broken nodes
     # parameters:
     #   current_time: time at which repair starts, has to be later than t_min of the temporal network
     #   observation_lst: facts observed at current_time, as (predicate, *args, bool)
@@ -575,7 +629,7 @@ class IPyHOP(object):
     #   later time points are no longer ordered, but the constraints from their old order are still in effect
     #   nodes cannot be backtracked into afterwards, their saved states and restoration tuples no longer fit
     #   can only be used once per plan, afterwards it is not known which action caused a pending effect
-    def plan_repair( self, current_time: int, observation_lst: List[ Tuple ] ) -> Set[ int ]:
+    def _prepare_repair( self, current_time: int, observation_lst: List[ Tuple ] ) -> Set[ int ]:
         if self.schedule_dict is None:
             raise ValueError( "There is no temporal plan to repair" )
         sol_tree: DiGraph = self.sol_tree
@@ -789,7 +843,7 @@ class IPyHOP(object):
     # returns: ids of the nodes that were unrefined, which differ from node_ids in two ways
     #   a node below another one is left out, because it is removed
     #   an action that should have started by now is replaced by its parent, because it cannot be done in the past
-    # assumptions: plan_repair was called for the current plan, so protected facts belong to the root
+    # assumptions: _prepare_repair was called for the current plan, so protected facts belong to the root
     # limitations: a time point that a removed node introduced stays if a kept assertion uses it, but without the
     #   constraints of the removed node, so only its place in the old order is left
     #   does not check whether what is kept is still supported, the new decompositions may support it again
@@ -901,6 +955,54 @@ class IPyHOP(object):
         nodes[ 0 ].update( next_node_id_iter=None, next_node_id=None, state=state.copy() )
 
         return chosen_ids
+
+    # ******************************        Class Method Declaration        ****************************************** #
+    # find nodes with a persistence that nothing makes true, at the earliest times the temporal network allows
+    # example: a kept move needs the agent at 1 when it starts, but the new part of the plan has moved the agent to 0
+    # parameters: none
+    # returns: ids of the nodes that added such a persistence, empty if everything is supported
+    # assumptions: planning succeeded, so every time point label is linked to the first one
+    #   changes at the same time do not contradict each other, and a fact that was never changed is False
+    # limitations: persistences of the root are not checked, they are input or have already happened
+    #   does not check that a fact stays true until the persistence ends, the chronicle checks do that
+    def _unsupported_ids( self ) -> Set[ int ]:
+        state: ReferenceChronicle = self.state
+        value_chronicle: ValueChronicle = self.value_chronicle
+        # labels alone do not tell what comes first, so compare the time values they are scheduled at
+        time_of: Dict[ int, int ] = value_chronicle.temporal_network.assign_values_to_time_points()
+        unsupported_ids: Set[ int ] = set()
+
+        # a persistence can only be supported by changes to the same predicate, so look at one predicate at a time
+        for predicate, count in state.persistences.items():
+            # the lists can still contain entries from backtracking, only the first ones are in effect
+            change_lst: List[ Tuple ] = value_chronicle.changes[ predicate ][ :state.changes[ predicate ] ]
+            persistence_lst: List[ Tuple ] = value_chronicle.persistences[ predicate ][ :count ]
+            # runs parallel to persistence_lst, the id at an index is the node that added the persistence there
+            owner_ids: List[ int ] = self.persistence_node_ids[ predicate ][ :count ]
+
+            for node_id, persistence in zip( owner_ids, persistence_lst ):
+                # the root (0) owns input facts and the past, which cannot lose their support
+                if node_id == 0:
+                    continue
+
+                # a persistence is (start label, end label, predicate, *args, bool)
+                start: int = time_of[ persistence[ 0 ] ]
+                fact: Tuple = persistence[ 2:-1 ]
+                needed_value: bool = persistence[ -1 ]
+
+                # a change is (label, predicate, *args, bool)
+                # keep changes to exactly this fact that happen by the time it is needed
+                earlier_change_lst: List[ Tuple ] = [
+                    x for x in change_lst if x[ 1:-1 ] == fact and time_of[ x[ 0 ] ] <= start
+                ]
+
+                # a later change replaces the value of an earlier one, so only the latest decides
+                # without any change the fact has its default value, which is False
+                latest_change: Tuple = max( earlier_change_lst, key=lambda x: time_of[ x[ 0 ] ], default=(False,) )
+                if latest_change[ -1 ] != needed_value:
+                    unsupported_ids.add( node_id )
+
+        return unsupported_ids
 
     # ******************************        Class Method Declaration        ****************************************** #
     def _planning(self, root_node_id):

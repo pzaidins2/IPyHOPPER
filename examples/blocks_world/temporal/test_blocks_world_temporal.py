@@ -202,7 +202,7 @@ def test_unreachable_goal_blocks_world():
     assert sol_plan is None
     assert planner.schedule_dict is None
     with pytest.raises( ValueError ):
-        planner.plan_repair( 1, [ ] )
+        planner._prepare_repair( 1, [ ] )
 
 
 # completed multiple goals
