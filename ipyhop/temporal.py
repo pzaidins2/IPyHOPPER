@@ -192,7 +192,8 @@ class TemporalNetwork:
     # parameters:
     #   new_edge_lst: constraints to add, as (time point, comparison, time point, offset)
     # assumptions: none
-    # limitations: raises ValueError if a constraint is between a time point and itself, or its offset exceeds the range
+    # limitations: raises ValueError if the offset of a constraint exceeds the range
+    #   a constraint between a time point and itself is not an error, so it does not point out mistakes in a method
     #   undoing with restore_graph does not shorten constraint_lst, call forget_newest_constraints as well
     def add_temporal_constraints_from(self, new_edge_lst: List[TemporalConstraint]
                                       ) -> Tuple[bool,List[int],List[NetEdgeInput],List[NetEdgeInput]]:
@@ -208,10 +209,12 @@ class TemporalNetwork:
         # print( [ *map( get_formatted_edge, new_edge_lst ) ] )
         for new_edge in map(get_formatted_edge, new_edge_lst):
             if new_edge[ 0 ] == new_edge[ 1 ]:
-                print( new_edge )
-                raise ValueError( "Cannot have loops in STN" )
-            # apply constraint
-            success_flag, node_add_lst, edge_add_lst, edge_remove_lst = add_temporal_constraint( new_edge )
+                # a time point is 0 time units away from itself, so this is either always true or cannot be met
+                success_flag = new_edge[ 2 ][ "min_delta_t" ] <= 0 <= new_edge[ 2 ][ "max_delta_t" ]
+                node_add_lst, edge_add_lst, edge_remove_lst = [ ], [ ], [ ]
+            else:
+                # apply constraint
+                success_flag, node_add_lst, edge_add_lst, edge_remove_lst = add_temporal_constraint( new_edge )
             # path consistent, accumulate lists
             lst_node_add_lst += node_add_lst
             lst_edge_add_lst += edge_add_lst

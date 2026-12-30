@@ -217,6 +217,19 @@ def passable_travel_times(rigid_relations, loc: Location, open_gates, pressed) -
 
 # whether every patient still waiting could be stabilized in time if the agent were at loc, elapsed time units from now
 # relaxed problem: a gate stays open once its button is pressed, so False means there is no way to meet every deadline
+# with the button presses that are placed so far and those the agent can still make after it has arrived at loc
+# a press that could start now, before the agent leaves, but is not placed yet is not counted
+# refusing the move is fine then, because the planner also tries to place that press first, and then it is counted
+# parameters:
+#   reference_chronicle: how much of value_chronicle is currently in effect
+#   value_chronicle: facts, temporal network and maze layout, not changed
+#   loc: location the agent would be at
+#   elapsed: time units from now until the agent is at loc
+# returns: False if some patient cannot be stabilized in time, True if there may be a way
+# assumptions: every waiting patient has a persistence that they are stable, starting when they have to be stable
+#   moving and stabilizing take one time unit each
+#   the planner tries every order of placing presses and moves, otherwise a plan could be lost
+# limitations: True does not mean that there is a way, because gates close again
 def can_meet_deadlines(
         reference_chronicle: ButtonMazeReferenceChronicle, value_chronicle: ButtonMazeValueChronicle,
         loc: Location, elapsed: int,

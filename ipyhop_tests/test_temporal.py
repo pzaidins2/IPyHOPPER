@@ -865,6 +865,35 @@ def test_assign_values_to_time_points_4():
         test_stn.assign_values_to_time_points()
 
 
+# tests for constraints between a time point and itself
+# one that cannot be met is rejected like any other, and the constraints added together with it are undone
+# parameters:
+#   constraint: constraint between time point 1 and itself
+# returns: None
+# assumptions: none
+# limitations: none
+@pytest.mark.parametrize( "constraint", [ (1, "==", 1, 1), (1, "<", 1, 0), (1, ">", 1, 0), (1, ">=", 1, 2), (1, "<=", 1, -1) ] )
+def test_self_constraint_0( constraint: TemporalConstraint ):
+    test_stn: TemporalNetwork = TemporalNetwork( 0, 20 )
+    test_stn.add_temporal_constraints_from( [ (1, ">=", 0, 2) ] )
+    assert not test_stn.add_temporal_constraints_from( [ (1, ">=", 0, 5), constraint ] )[ 0 ]
+    assert test_stn.constraint_lst == [ (1, ">=", 0, 2) ]
+    assert test_stn.get_offset_bounds( 0, 1 ) == (2, 20)
+
+
+# one that is always true is accepted and changes no bounds
+# parameters:
+#   constraint: constraint between time point 1 and itself
+# returns: None
+# assumptions: none
+# limitations: none
+@pytest.mark.parametrize( "constraint", [ (1, "==", 1, 0), (1, "<=", 1, 0), (1, ">=", 1, 0), (1, "<", 1, 1), (1, ">", 1, -1) ] )
+def test_self_constraint_1( constraint: TemporalConstraint ):
+    test_stn: TemporalNetwork = TemporalNetwork( 0, 20 )
+    assert test_stn.add_temporal_constraints_from( [ (1, ">=", 0, 2), constraint, (1, "<=", 0, 7) ] )[ 0 ]
+    assert test_stn.get_offset_bounds( 0, 1 ) == (2, 7)
+
+
 # tests for remove_temporal_constraints
 # removing a constraint that is not the newest loosens the bounds that depended on it
 # parameters: none
