@@ -826,9 +826,11 @@ class IPyHOP(object):
 
         # planning continues from the last ordered time point, so the order has to end now
         # later time points have to be placed again, new ones may come before them
-        past_lst: List[ int ] = [ x for x in state.t_ordered if time_of[ x ] < current_time ]
-        current_lst: List[ int ] = [ x for x in state.t_ordered if time_of[ x ] == current_time ]
-        state.t_unordered = [ x for x in state.t_ordered if time_of[ x ] > current_time ]
+        # after an earlier repair that found nothing broken, later time points have not been placed in the order again
+        time_point_lst: List[ int ] = sorted( [ *state.t_ordered, *state.t_unordered ], key=lambda x: time_of[ x ] )
+        past_lst: List[ int ] = [ x for x in time_point_lst if time_of[ x ] < current_time ]
+        current_lst: List[ int ] = [ x for x in time_point_lst if time_of[ x ] == current_time ]
+        state.t_unordered = [ x for x in time_point_lst if time_of[ x ] > current_time ]
         state.t_ordered = [ *past_lst, t_before, *current_lst, t_now ]
         self._add_nodes_and_edges( 0, [ ("TOC", t_before), ("TOC", t_now) ] )
         # time points of protected facts have to stay when the node that introduced them is removed

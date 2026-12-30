@@ -703,6 +703,35 @@ def test_plan_repair_goal_already_reached():
         assert planner.schedule_dict[ goal_lst[ 0 ][ 0 ] ] == goal_time
 
 
+# the first repair finds nothing broken, and after execution resumes a move fails, so there is a second repair
+# parameters: none
+# returns: None
+# assumptions: the old plan presses the button at 0 and moves from 0 to 1, 2 and 3 at 1, 2 and 3
+# limitations: one input goal, and the second repair does not contradict a pending effect
+def test_plan_repair_twice_nothing_broken_first():
+    gate = (2, 3)
+    connections = [ (0, 1), (1, 0), (1, 2), (2, 1), gate, (3, 2) ]
+    for first_time, second_time, old_loc, expected_loc in (
+            # the first move should arrive at 1 at t=2, or the second one at 2 at t=3
+            (1, 2, 0, 1),
+            (1, 3, 1, 2),
+            (2, 3, 1, 2),
+    ):
+        planner, value_chronicle = plan_trip( connections, [ gate ], 3, deadline=12 )
+        nodes = planner.sol_tree.nodes
+        goal_lst = [ nodes[ x ][ "info" ] for x in planner.sol_tree.successors( 0 ) if nodes[ x ][ "type" ] == "G" ]
+
+        unchanged_plan = planner.plan_repair( first_time, [ ] )
+        assert_valid_repair( planner, unchanged_plan, value_chronicle, goal_lst, first_time )
+
+        # the agent is still where the failed move started
+        observation_lst = [ ("at", old_loc, True), ("at", expected_loc, False) ]
+        repaired_plan = planner.plan_repair( second_time, observation_lst )
+        assert_valid_repair( planner, repaired_plan, value_chronicle, goal_lst, second_time )
+        # the failed move has to be done again
+        assert (old_loc, expected_loc) in { x[ 2: ] for x in repaired_plan if x[ 0 ] == "move" }
+
+
 # after a failed move there can be too little time left, one more time unit is enough for a repair
 # parameters: none
 # returns: None
