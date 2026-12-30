@@ -669,6 +669,40 @@ def test_plan_repair_keeps_working_plan():
             assert (repaired_plan == [ ]) == (current_time >= 3)
 
 
+# a goal was reached, and later the gate on the way there is seen closed too early, so what its method added is broken
+# the goal still held at its own time, so nothing has to be done for it again
+# parameters: none
+# returns: None
+# assumptions: the old plan presses the button at 0, passes the gate at 1 and then moves without waiting
+# limitations: only the gate is observed, the agent is where the plan expects it
+def test_plan_repair_goal_already_reached():
+    gate = (0, 1)
+    connections = [ gate, (1, 2), (2, 1), (2, 3), (3, 2), (3, 4), (4, 3) ]
+    for first_goal_loc, goal_loc, current_time, goal_time, nothing_left in (
+            # the only goal is reached at 2
+            (None, 1, 4, 2, True),
+            # the first goal is reached at 2, the second one at 5 is still ahead or was reached as well
+            (1, 4, 3, 2, False),
+            (1, 4, 6, 2, True),
+    ):
+        planner, value_chronicle = plan_trip(
+                connections, [ gate ], goal_loc, deadline=14, first_goal_loc=first_goal_loc,
+        )
+        nodes = planner.sol_tree.nodes
+        goal_ids = [ x for x in planner.sol_tree.successors( 0 ) if nodes[ x ][ "type" ] == "G" ]
+        goal_lst = [ nodes[ x ][ "info" ] for x in goal_ids ]
+        # the first goal in the list is the one that was reached before the current time
+        assert planner.schedule_dict[ goal_lst[ 0 ][ 0 ] ] == goal_time < current_time
+
+        repaired_plan = planner.plan_repair( current_time, [ ("is_open", gate, False) ] )
+        assert_valid_repair( planner, repaired_plan, value_chronicle, goal_lst, current_time )
+        # an empty plan means that nothing is left to do, None would mean that there is no repair
+        assert (repaired_plan == [ ]) == nothing_left
+        # the goal was planned again without any subgoals, and it was still reached at the same time
+        assert [ nodes[ x ][ "type" ] for x in planner.sol_tree.successors( goal_ids[ 0 ] ) ] == [ "VG" ]
+        assert planner.schedule_dict[ goal_lst[ 0 ][ 0 ] ] == goal_time
+
+
 # after a failed move there can be too little time left, one more time unit is enough for a repair
 # parameters: none
 # returns: None

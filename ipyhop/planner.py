@@ -313,6 +313,14 @@ class IPyHOP(object):
     # returns the node id of the next element to be expanded
     # for atemporal planning this is done in dfs order
     # for temporal planning, all open nodes in the frontier are candidates
+    # parameters:
+    #   _iter: iteration number, not used
+    #   reference_chronicle: how much of value_chronicle is in effect, its last ordered time point is the current time
+    #   value_chronicle: facts and temporal network for temporal planning, None for atemporal planning
+    # returns: iterator of ids of open nodes in the order to try them, empty if the current state is a dead end
+    # assumptions: every action takes at least one time unit, so what is due now can be resolved before anything later
+    # limitations: an open goal from before the current time is a dead end unless it held at its own time
+    #   some debug output is always printed
     def select_next_open_node(
             self, _iter: int, reference_chronicle: ReferenceChronicle,
             value_chronicle: Optional[ ValueChronicle ],
@@ -359,6 +367,8 @@ class IPyHOP(object):
 
             # track node id, anchoring time point, type
             node_id_anchor_time_point_tup_lst: List[ Tuple[ int, int, int ] ] = [ ]
+            # goals from before t_now that held at their own time, and their VG nodes
+            achieved_id_lst: List[ int ] = [ ]
             for node_id in open_frontier_node_tup_filter:
                 node = sol_tree.nodes[ node_id ]
                 node_type: str = node[ "type" ]
@@ -486,11 +496,22 @@ class IPyHOP(object):
                 else:
                     # print( node_info )
                     raise (ValueError( "Invalid node type for temporal planning: " + node_type ))
-                # cannot be resolved as it would require altering the past
+                # the past cannot be altered, so all that can be resolved is a goal that already held at its own time
+                # only repair reopens such goals, because what their method added after that time can still break
                 if temporal_network.is_strictly_less_than( anchor_tp, t_now ):
-                    return
+                    past_goal = node_info if node_type == "G" else parent_node_info if node_type == "VG" else None
+                    if past_goal is None or not CI.verify_object_assertion(
+                            reference_chronicle, value_chronicle, past_goal,
+                    ):
+                        return
+                    achieved_id_lst.append( node_id )
+                    continue
                 if keep_flag:
                     node_id_anchor_time_point_tup_lst.append( (node_id, anchor_tp, node_group) )
+            # these are forced steps and not choices, nothing that is done from now on affects them
+            if achieved_id_lst != [ ]:
+                yield achieved_id_lst[ 0 ]
+                return
             # print( node_id_anchor_time_point_tup_lst )
             # favor lower depth nodes
             node_id_anchor_time_point_tup_lst.sort( key=lambda x: sol_tree.nodes[ x[ 0 ] ][ "depth" ] )
