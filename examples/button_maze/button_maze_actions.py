@@ -9,6 +9,10 @@ maze and stabilize all the patients before their limit.
 ASSUMPTION: the goal is_organized is caused by the closing action finish_organize, which starts once every patient is
 stable and takes one time unit. So is_organized holds at least one time unit after the last patient is stable, and a
 deadline for it has to leave room for that extra time unit. The limits of the patients are not affected.
+
+RESTRICTION: there is at most one patient at each location, ButtonMazeRigidRelations refuses anything else. The agent can
+only stabilize one patient at a time. It has to stay with a patient while stabilizing, so with patients at different
+locations this always holds, and neither the actions nor the methods have to check it.
 """
 from itertools import groupby
 # from __future__ import annotations
@@ -30,10 +34,24 @@ Button = NewType( "Button", str )
 
 # class to contain all domain facts that do not change
 class ButtonMazeRigidRelations:
+    # parameters:
+    #   button_at: location of each button
+    #   connections: ordered set of (from, to) locations the agent can move between
+    #   is_gated: whether each connection has a gate
+    #   patient_stabilization_limit: for each patient, the most time units after the start until they have to be stable
+    #   opened_by: for each gated connection, the button that opens it
+    #   open_time: for each button, the time units its gates stay open
+    #   patient_at: location of each patient, no two patients may share one
+    # returns: none, raises ValueError if two patients are at the same location
+    # assumptions: the other parameters fit together, for example every button in opened_by has a location
+    # limitations: only the locations of the patients are checked
     def __init__(
             self, button_at, connections, is_gated,
             patient_stabilization_limit, opened_by, open_time, patient_at,
     ):
+        # the agent can only stabilize one patient at a time, see the domain description
+        if len( set( patient_at.values() ) ) < len( patient_at ):
+            raise ValueError( f"There can be at most one patient at each location: {patient_at}" )
         # location of button with button as key and location as value
         self.button_at: Dict[ Button, Location ] = button_at
         # ordered set of connected locations

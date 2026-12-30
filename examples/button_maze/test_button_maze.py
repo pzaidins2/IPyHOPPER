@@ -5,6 +5,7 @@ File Description: unit testing for temporal blocks world domain
 from typing import Collection, Dict, List, Optional, Tuple
 
 from networkx import descendants
+import pytest
 from ordered_set import OrderedSet
 
 from examples.button_maze.button_maze_actions import Button, ButtonMazeReferenceChronicle, ButtonMazeRigidRelations, \
@@ -756,6 +757,76 @@ def test_plan_repair_twice_nothing_broken_first():
         assert_valid_repair( planner, repaired_plan, value_chronicle, goal_lst, second_time )
         # the failed move has to be done again
         assert (old_loc, expected_loc) in { x[ 2: ] for x in repaired_plan if x[ 0 ] == "move" }
+
+
+# the agent can only stabilize one patient at a time, so the domain refuses two patients at the same location
+# parameters: none
+# returns: None
+# assumptions: none
+# limitations: none
+def test_one_patient_at_each_location():
+    connections = [ (0, 1), (1, 0) ]
+    is_gated = { x: False for x in connections }
+    limits = { "Pink": 6, "Blue": 6 }
+    ButtonMazeRigidRelations( { }, OrderedSet( connections ), is_gated, limits, { }, { }, { "Pink": 0, "Blue": 1 } )
+    with pytest.raises( ValueError, match="at most one patient" ):
+        ButtonMazeRigidRelations( { }, OrderedSet( connections ), is_gated, limits, { }, { }, { "Pink": 1, "Blue": 1 } )
+
+
+# makes a maze with the locations 0 - 1 - 2 in a line, Pink at 1, Blue at 2 and the agent at 0, and plans for it
+# parameters:
+#   is_explicit: whether the input says that the patients are not stable, instead of leaving it to the default
+# returns: tuple of the planner, value chronicle, input reference chronicle, goals, start label and plan
+# assumptions: none
+# limitations: no gates, the limits are so tight that Pink has to be first and Blue has one time unit to spare
+def plan_two_patients(is_explicit: bool) -> Tuple:
+    connections = [ (0, 1), (1, 0), (1, 2), (2, 1) ]
+    patient_at = { "Pink": 1, "Blue": 2 }
+    rigid_relations = ButtonMazeRigidRelations(
+            { }, OrderedSet( connections ), { x: False for x in connections }, { "Pink": 2, "Blue": 5 }, { }, { },
+            patient_at,
+    )
+    stn: TemporalNetwork = TemporalNetwork( 0, 20 )
+    t_s, t_e = stn.get_n_new_time_point_labels( 2 )
+    stn.add_temporal_constraints_from( [ (t_e, ">", t_s, 0) ] )
+    goal_lst: List[ TemporalGoal ] = [ (t_e, "is_organized", True) ]
+    reference_chronicle, value_chronicle = make_button_maze_chronicle_pair(
+            [ t_s ], [ t_e ],
+            {
+                "at": [ (t_s, "at", 0, True) ], "is_open": [ ], "is_organized": [ ],
+                "is_stable": [ (t_s, "is_stable", x, False) for x in patient_at if is_explicit ],
+            },
+            { "at": [ ], "is_open": [ ], "is_stable": [ ], "is_organized": [ ] },
+            stn, { "locations": [ 0, 1, 2 ], "connections": connections, "patients": [ *patient_at ], "buttons": [ ] },
+            rigid_relations,
+    )
+    planner = IPyHOP( temporal_methods_instance, temporal_actions_instance )
+    sol_plan = planner.plan( reference_chronicle, goal_lst, value_chronicle=value_chronicle )
+    return planner, value_chronicle, reference_chronicle, goal_lst, t_s, sol_plan
+
+
+# the input may say explicitly that patients are not stable, this must not rule out that they become stable later
+# parameters: none
+# returns: None
+# assumptions: none
+# limitations: none
+def test_patients_explicitly_not_stable():
+    planner, value_chronicle, reference_chronicle, goal_lst, t_s, sol_plan = plan_two_patients( True )
+    assert_valid_plan( planner, sol_plan, reference_chronicle, value_chronicle, goal_lst, t_s )
+
+
+# stabilizing the last patient fails, only that patient has to be stabilized again
+# there is just enough time if this starts right away, a needless goal for the other patient would delay it
+# parameters: none
+# returns: None
+# assumptions: none
+# limitations: the first patient stays stable
+def test_plan_repair_stabilize_failed():
+    planner, value_chronicle, _, goal_lst, _, sol_plan = plan_two_patients( False )
+    assert ("stabilize", (3, 4), "Blue") in sol_plan
+    repaired_plan = planner.plan_repair( 4, [ ("is_stable", "Blue", False) ] )
+    assert_valid_repair( planner, repaired_plan, value_chronicle, goal_lst, 4 )
+    assert [ x[ 2 ] for x in repaired_plan if x[ 0 ] == "stabilize" ] == [ "Blue" ]
 
 
 # the move to a patient fails just when stabilizing should start, so stabilizing cannot start either

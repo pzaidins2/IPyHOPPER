@@ -103,16 +103,16 @@ def path_planning_helper(start_loc, end_loc, ):
 #   undo it and its subgoals
 # assumptions: the goal leaves one time unit for the closing action after the last patient is stable, see the domain
 #   description in button_maze_actions.py
-# limitations: patients that are explicitly not stable at the start only work if there is one, the time points of the
-#   others are not known to be later than the start
+# limitations: none
 def tgm_organize_stabilization_goals(
         reference_chronicle: ButtonMazeReferenceChronicle, value_chronicle: ButtonMazeValueChronicle,
         temporal_goal: OrganizedGoal,
 ) -> Iterator[ TemporalMethodOutput ]:
     t_start: int = reference_chronicle.t_ordered[ 0 ]
+    t_now: int = reference_chronicle.t_ordered[ -1 ]
     t_end: int = temporal_goal[ 0 ]
     patient_stabilization_limit = value_chronicle.rigid_relations.patient_stabilization_limit
-    # identify patients that need help
+    # identify patients that need help now, in a repair some may have become stable since the start
     patient_lst: List[ Patient ] = [ *value_chronicle.domain_objects[ "patients" ] ]
     unstable_patient_lst: List[ Patient ] = [ ]
     for i in range( len( patient_lst ) ):
@@ -120,7 +120,7 @@ def tgm_organize_stabilization_goals(
         if CI.verify_object_assertion_list(
                 reference_chronicle,
                 value_chronicle,
-                [ (t_start, "is_stable", patient, False), ],
+                [ (t_now, "is_stable", patient, False), ],
         ):
             unstable_patient_lst.append( patient )
     # make an is_stable goal for each patient in need
@@ -140,6 +140,9 @@ def tgm_organize_stabilization_goals(
         (tp, "<=", t_start, patient_stabilization_limit[ patient ]) for patient, tp in
         zip( unstable_patient_lst, is_stable_time_point_lst )
     ]
+    # they are not stable now, so they can only be stable later
+    # without this, an explicit "not stable now" could conflict with them staying stable, and every order is rejected
+    proto_temporal_constraint_lst += [ (tp, ">", t_now, 0) for tp in is_stable_time_point_lst ]
 
     # attempt all possible ordering of patients
     permuted_ordering = [ *permutations( range( len( unstable_patient_lst ) ) ) ]
