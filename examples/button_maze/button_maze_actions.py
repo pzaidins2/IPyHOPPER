@@ -5,6 +5,10 @@ File Description: buttom maze domain actions
 There is a maze with doors that have buttons to open them. After a known fixed time delay the gates shut.
 A number of patients in the maze need to be stabilized before a set time. The agent must navigate the
 maze and stabilize all the patients before their limit.
+
+ASSUMPTION: the goal is_organized is caused by the closing action finish_organize, which starts once every patient is
+stable and takes one time unit. So is_organized holds at least one time unit after the last patient is stable, and a
+deadline for it has to leave room for that extra time unit. The limits of the patients are not affected.
 """
 from itertools import groupby
 # from __future__ import annotations
@@ -311,8 +315,44 @@ def stabilize(
             return action_output
 
 
+FinishOrganizeCall = Tuple[ str, Tuple[ int, int ] ]
+
+
+# closing action, does nothing except to make is_organized true once every patient is stable
+# an action has to do this because methods should not have change assertions
+# parameters:
+#   reference_chronicle: how much of value_chronicle is currently in effect
+#   value_chronicle: facts, temporal network and maze layout, updated on success
+#   time_point_tup: time point labels of the start and the end of the action
+# returns: tuple of what is needed to undo it and its effects by time point, None if some patient is not stable yet
+# assumptions: a patient that is stable stays stable
+# limitations: takes one time unit like every other action, so is_organized cannot hold as soon as the last patient is
+#   stable
+def finish_organize(
+        reference_chronicle: ButtonMazeReferenceChronicle, value_chronicle: ButtonMazeValueChronicle,
+        time_point_tup: Tuple[ int, int ],
+) -> TemporalActionOutput:
+    t_s, t_e = time_point_tup
+    stable_lst: List[ ObjectVarChange ] = [
+        (t_s, "is_stable", x, True) for x in value_chronicle.domain_objects[ "patients" ]
+    ]
+    if CI.verify_object_assertion_list( reference_chronicle, value_chronicle, stable_lst ):
+        change_assertion_lst: List[ ObjectVarChange ] = [ (t_e, "is_organized", True) ]
+        # what the action needs at its start, repair uses this to tell whether it can still start
+        persistence_assertion_lst: List[ ObjectVarPersistence ] = [ (t_s, *x) for x in stable_lst ]
+        temporal_constraint_lst: List[ TemporalConstraint ] = [ (t_e, "==", t_s, 1) ]
+        temporal_restoration_tup: TemporalRestorationTuple = ([ ], [ ], [ ])
+        new_reference_chronicle = reference_chronicle.copy()
+        if CI.update_chronicle(
+                new_reference_chronicle, value_chronicle, change_assertion_lst, persistence_assertion_lst,
+                temporal_constraint_lst, temporal_restoration_tup=temporal_restoration_tup,
+        ):
+            restoration_tup: RestorationTuple = (new_reference_chronicle, temporal_restoration_tup)
+            return restoration_tup, [ ("TSA", t_e, change_assertion_lst) ]
+
+
 # NEED temporal extension of actions
-temporal_action_lst: List[ TemporalAction ] = [ move, press_button, stabilize ]  # type: ignore
+temporal_action_lst: List[ TemporalAction ] = [ move, press_button, stabilize, finish_organize ]  # type: ignore
 
 temporal_actions_instance.declare_temporal_actions( temporal_action_lst )
 

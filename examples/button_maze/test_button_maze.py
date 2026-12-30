@@ -15,6 +15,20 @@ from ipyhop import (ChronicleInterface, IPyHOP, ObjectVarChange, ObjectVarPersis
 CI = ChronicleInterface()
 
 
+# whether what a node added can no longer be undone, because the node is the root, a started action or an effect of one
+# parameters:
+#   planner: planner after _prepare_repair or plan_repair
+#   node_id: id of a node that owns an assertion
+# returns: True if it is protected
+# assumptions: none
+# limitations: what other nodes added and has already happened is protected as well, but not recognized here
+def is_protected(planner: IPyHOP, node_id: int) -> bool:
+    nodes = planner.sol_tree.nodes
+    if nodes[ node_id ][ "type" ] == "TSA":
+        node_id = next( planner.sol_tree.predecessors( node_id ) )
+    return node_id == 0 or nodes[ node_id ].get( "started", False )
+
+
 def make_button_maze_chronicle_pair(
         t_ordered: List[ int ],
         t_unordered: List[ int ],
@@ -134,7 +148,8 @@ def assert_plan_executable(
     }
     # a move or stabilize that has already started has to finish first
     busy_until: int = max( [ current_time, *[ t for t, _ in arrivals ], *stable_at.values() ] )
-    for name, (start, end), *args in sorted( (x for x in sol_plan if x[ 0 ] != "press_button"), key=lambda x: x[ 1 ] ):
+    agent_action_lst: List = [ x for x in sol_plan if x[ 0 ] not in { "press_button", "finish_organize" } ]
+    for name, (start, end), *args in sorted( agent_action_lst, key=lambda x: x[ 1 ] ):
         assert end == start + 1 and start >= busy_until, f"{name} at {start} is in the past or overlaps another action"
         busy_until = end
         if name == "move":
@@ -161,6 +176,13 @@ def assert_plan_executable(
             assert loc == rigid_relations.button_at[ button ], f"agent is not at {button} at {start}"
             for gate in rigid_relations.opens[ button ]:
                 assert not gate_is_open( gate, start ), f"gate {gate} is already open"
+
+    # the closing action takes one time unit and starts once every patient is stable
+    for name, times, *args in sol_plan:
+        if name == "finish_organize":
+            assert times[ 0 ] >= current_time and times[ 1 ] == times[ 0 ] + 1
+            for patient in value_chronicle.domain_objects[ "patients" ]:
+                assert stable_at[ patient ] <= times[ 0 ], f"{patient} is not stable at {times[ 0 ]}"
 
     # every patient is stable in time
     for patient, limit in rigid_relations.patient_stabilization_limit.items():
@@ -426,8 +448,8 @@ def test_plan_repair_two_gates():
     }
     assert_repair_consistent( planner, value_chronicle, 4 )
     time_of = planner.schedule_dict
-    assert old_changes <= about_gate_b( planner.change_node_ids, value_chronicle.changes, { 0 } )
-    assert old_persistences <= about_gate_b( planner.persistence_node_ids, value_chronicle.persistences, { 0 } )
+    assert old_changes <= about_gate_b( planner.change_node_ids, value_chronicle.changes, press_ids )
+    assert old_persistences <= about_gate_b( planner.persistence_node_ids, value_chronicle.persistences, press_ids )
     # gate a opened at 1, was seen closed at 4 and does not close again
     assert { (time_of[ x[ 0 ] ], x[ -1 ]) for x in value_chronicle.changes[ "is_open" ] if gate_a in x } == {
         (0, False), (1, True), (4, False)
@@ -474,7 +496,7 @@ def test_plan_repair_effect_due_now():
     assert { (time_of[ x[ 0 ] ], x[ -1 ]) for x in value_chronicle.changes[ "is_open" ] } == { (0, False), (1, False) }
     # the move that starts now will arrive, the next one can still be replaced and the one through the gate is gone
     arrivals = {
-        (time_of[ x[ 0 ] ], x[ 2 ]): i == 0
+        (time_of[ x[ 0 ] ], x[ 2 ]): is_protected( planner, i )
         for i, x in zip( planner.change_node_ids[ "at" ], value_chronicle.changes[ "at" ] ) if x[ -1 ]
     }
     assert arrivals == { (0, 0): True, (2, 1): True, (3, 2): False }
@@ -590,12 +612,16 @@ def assert_valid_repair(
     assert_chronicle_valid( planner, value_chronicle, goal_lst )
 
     # for the replay, only keep what was known before the search: the past, the observations and pending effects
-    # these belong to the root (0), what the kept and new choices add belongs to other nodes
+    # the last two belong to the root or a started action, what the kept and new choices add later to other nodes
+    state = planner.state
     known_changes: Dict[ str, List ] = {
-        predicate: [ x for node_id, x in zip( planner.change_node_ids[ predicate ], change_lst ) if node_id == 0 ]
+        predicate: [
+            # the lists can still contain entries from backtracking, only the first ones are in effect
+            x for node_id, x in zip( planner.change_node_ids[ predicate ], change_lst[ :state.changes[ predicate ] ] )
+            if is_protected( planner, node_id ) or planner.schedule_dict[ x[ 0 ] ] <= current_time
+        ]
         for predicate, change_lst in value_chronicle.changes.items()
     }
-    state = planner.state
     known_reference, known_value = make_button_maze_chronicle_pair(
             state.t_ordered, state.t_unordered, known_changes, { x: [ ] for x in known_changes },
             value_chronicle.temporal_network, value_chronicle.domain_objects, value_chronicle.rigid_relations,
@@ -732,6 +758,37 @@ def test_plan_repair_twice_nothing_broken_first():
         assert (old_loc, expected_loc) in { x[ 2: ] for x in repaired_plan if x[ 0 ] == "move" }
 
 
+# the move to a patient fails just when stabilizing should start, so stabilizing cannot start either
+# that it needed the patient not to be stable must not be kept as if it had happened, it would rule out every new plan
+# parameters: none
+# returns: None
+# assumptions: the old plan moves to the patient at 1 without waiting, so stabilizing should start at 1
+# limitations: one patient and no gates
+def test_plan_repair_stabilize_cannot_start():
+    connections = [ (0, 1), (1, 0) ]
+    rigid_relations = ButtonMazeRigidRelations(
+            { }, OrderedSet( connections ), { x: False for x in connections }, { "Pink": 6 }, { }, { }, { "Pink": 1 },
+    )
+    stn: TemporalNetwork = TemporalNetwork( 0, 20 )
+    t_s, t_e = stn.get_n_new_time_point_labels( 2 )
+    stn.add_temporal_constraints_from( [ (t_e, ">", t_s, 0) ] )
+    goal_lst: List[ TemporalGoal ] = [ (t_e, "is_organized", True) ]
+    reference_chronicle, value_chronicle = make_button_maze_chronicle_pair(
+            [ t_s ], [ t_e ],
+            { "at": [ (t_s, "at", 0, True) ], "is_open": [ ], "is_stable": [ ], "is_organized": [ ] },
+            { "at": [ ], "is_open": [ ], "is_stable": [ ], "is_organized": [ ] },
+            stn, { "locations": [ 0, 1 ], "connections": connections, "patients": [ "Pink" ], "buttons": [ ] },
+            rigid_relations,
+    )
+    planner = IPyHOP( temporal_methods_instance, temporal_actions_instance )
+    sol_plan = planner.plan( reference_chronicle, goal_lst, value_chronicle=value_chronicle )
+    assert ("stabilize", (1, 2), "Pink") in sol_plan
+
+    repaired_plan = planner.plan_repair( 1, [ ("at", 0, True), ("at", 1, False) ] )
+    assert_valid_repair( planner, repaired_plan, value_chronicle, goal_lst, 1 )
+    assert [ x[ 0 ] for x in repaired_plan ] == [ "move", "stabilize", "finish_organize" ]
+
+
 # after a failed move there can be too little time left, one more time unit is enough for a repair
 # parameters: none
 # returns: None
@@ -862,18 +919,19 @@ def test_plan_repair_rejects_unsupported(monkeypatch):
 # assumptions: none
 # limitations: does not check whether what is kept is still supported
 def assert_unrefined(planner: IPyHOP, value_chronicle: ButtonMazeValueChronicle, node_ids: set) -> set:
-    # assertions that belong to the root, which are protected
+    # assertions that belong to the root or a started action, which are protected
     def protected() -> List:
         return [
             x for owner_ids, assertions in (
                 (planner.change_node_ids, value_chronicle.changes),
                 (planner.persistence_node_ids, value_chronicle.persistences),
-            ) for k in assertions for i, x in zip( owner_ids[ k ], assertions[ k ] ) if i == 0
+            ) for k in assertions for i, x in zip( owner_ids[ k ], assertions[ k ] ) if is_protected( planner, i )
         ]
 
     old_protected = protected()
     unrefined_ids = planner._unrefine_nodes( node_ids )
-    assert protected() == old_protected
+    # what removed nodes added and has happened is protected from now on as well
+    assert { *old_protected } <= { *protected() }
 
     # unrefined nodes are open, have nothing below them and own nothing
     nodes, state = planner.sol_tree.nodes, planner.state
@@ -2201,21 +2259,9 @@ def test_multi_patient():
             actions=temporal_actions_instance,
             value_chronicle=value_chronicle,
     )
-    assert sol_plan == [
-        ('move', (0, 1), 6, 3),
-        ('move', (1, 2), 3, 0),
-        ('move', (2, 3), 0, 1),
-        ('move', (3, 4), 1, 2),
-        ('move', (4, 5), 2, 5),
-        ('move', (5, 6), 5, 8),
-        ('stabilize', (6, 7), 'Pink'),
-        ('move', (7, 8), 8, 7),
-        ('move', (8, 9), 7, 4),
-        ('stabilize', (9, 10), 'Purple'),
-        ('move', (10, 11), 4, 1),
-        ('move', (11, 12), 1, 0),
-        ('stabilize', (12, 13), 'Blue'),
-    ]
+    assert_valid_plan(
+            planner, sol_plan, reference_chronicle, value_chronicle, goal_lst, reference_chronicle.t_ordered[ -1 ],
+    )
 
 
 # multiple patient with button
@@ -2338,11 +2384,9 @@ def test_button_one_patient():
             actions=temporal_actions_instance,
             value_chronicle=value_chronicle,
     )
-    assert sol_plan == [
-        ('move', (0, 1), 6, 3), ('move', (1, 2), 3, 0), ('move', (2, 3), 0, 1), ('move', (3, 4), 1, 2),
-        ('move', (4, 5), 2, 5), ('press_button', (5, 6, 14, 15), 'Orange'), ('move', (6, 7), 5, 2),
-        ('move', (7, 8), 2, 1), ('move', (8, 9), 1, 4), ('stabilize', (9, 10), 'Purple'),
-    ]
+    assert_valid_plan(
+            planner, sol_plan, reference_chronicle, value_chronicle, goal_lst, reference_chronicle.t_ordered[ -1 ],
+    )
 
 
 # multiple patient with button
@@ -2465,12 +2509,9 @@ def test_button_two_patient():
             actions=temporal_actions_instance,
             value_chronicle=value_chronicle,
     )
-    assert sol_plan == [
-        ('move', (0, 1), 6, 3), ('move', (1, 2), 3, 0), ('move', (2, 3), 0, 1), ('move', (3, 4), 1, 2),
-        ('move', (4, 5), 2, 5), ('press_button', (5, 6, 14, 15), 'Orange'), ('move', (6, 7), 5, 2),
-        ('move', (7, 8), 2, 1), ('move', (8, 9), 1, 4), ('stabilize', (9, 10), 'Purple'), ('move', (14, 15), 4, 1),
-        ('move', (15, 16), 1, 0), ('stabilize', (16, 17), 'Blue'),
-    ]
+    assert_valid_plan(
+            planner, sol_plan, reference_chronicle, value_chronicle, goal_lst, reference_chronicle.t_ordered[ -1 ],
+    )
 
 
 # multiple patient with 2 buttons
@@ -2593,13 +2634,9 @@ def test_2_buttons_2_patients():
             actions=temporal_actions_instance,
             value_chronicle=value_chronicle,
     )
-    assert sol_plan == [
-        ('move', (0, 1), 6, 3), ('move', (1, 2), 3, 0), ('move', (2, 3), 0, 1), ('move', (3, 4), 1, 0),
-        ('press_button', (3, 4, 15, 16), 'Red'), ('move', (4, 5), 0, 3), ('press_button', (5, 6, 17, 18), 'Green'),
-        ('move', (6, 7), 3, 0), ('move', (7, 8), 0, 1), ('move', (8, 9), 1, 2), ('move', (9, 10), 2, 5),
-        ('move', (10, 11), 5, 8), ('stabilize', (11, 12), 'Pink'), ('move', (12, 13), 8, 7), ('move', (13, 14), 7, 4),
-        ('stabilize', (14, 15), 'Purple'),
-    ]
+    assert_valid_plan(
+            planner, sol_plan, reference_chronicle, value_chronicle, goal_lst, reference_chronicle.t_ordered[ -1 ],
+    )
 
 
 # test full set up

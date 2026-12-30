@@ -588,7 +588,7 @@ class IPyHOP(object):
     #   .claude/repair_classes.md
     # assumptions: those of _prepare_repair
     # limitations: does not move up in the tree if the search fails
-    #   can only be used once per plan, and the old plan is lost if no repair is found
+    #   the old plan is lost if no repair is found, otherwise the repaired plan can be repaired again
     #   the search is not bounded, so a problem without a repair can take very long
     def plan_repair( self, current_time: int, observation_lst: List[ Tuple ] ) -> Optional[ List[ Tuple ] ]:
         broken_ids: Set[ int ] = self._prepare_repair( current_time, observation_lst )
@@ -641,15 +641,16 @@ class IPyHOP(object):
     #   2) one of its persistences is contradicted by an observation, or nothing makes it true anymore (unsupported)
     #   3) one of its temporal constraints cannot be satisfied, which is not possible yet (see assumptions)
     #   this includes started actions and goals that were already achieved
-    # assumptions: the last call of plan() found a temporal plan, and it ran as scheduled until current_time
+    # assumptions: the last call of plan() or plan_repair() found a temporal plan, and it ran as scheduled until
+    #   current_time
     #   so every temporal constraint is still satisfied
     #   everything scheduled at current_time or earlier has happened unless an observation contradicts it, including the
     #   start of actions
     #   the first time point of an action is its start, and what an action needs is in its persistences
-    # limitations: later persistences of a started action stay in the chronicle even if they are unsupported
+    # limitations: broken nodes still own what they added until now, _unrefine_nodes gives it to the root
+    #   later persistences of a started action stay in the chronicle even if they are unsupported
     #   later time points are no longer ordered, but the constraints from their old order are still in effect
     #   nodes cannot be backtracked into afterwards, their saved states and restoration tuples no longer fit
-    #   can only be used once per plan, afterwards it is not known which action caused a pending effect
     def _prepare_repair( self, current_time: int, observation_lst: List[ Tuple ] ) -> Set[ int ]:
         if self.schedule_dict is None:
             raise ValueError( "There is no temporal plan to repair" )
@@ -696,6 +697,11 @@ class IPyHOP(object):
             if node_id in started_ids and time_of[ nodes[ node_id ][ "info" ][ 1 ][ 0 ] ] == current_time and
             time_of[ persistence[ 0 ] ] == current_time and persistence[ 2: ] in contradicted_facts
         }
+
+        # a start time cannot tell a started action from one that should start now but cannot
+        for node_id in nodes:
+            if nodes[ node_id ][ "type" ] == "A":
+                nodes[ node_id ][ "started" ] = node_id in started_ids
 
         # apply observations
         contradicted_ids: Set[ int ] = set()
@@ -762,7 +768,12 @@ class IPyHOP(object):
 
         # started actions still have their effects, other broken nodes do nothing after now
         def will_not_happen( time_point: int, node_id: int ) -> bool:
-            return time_of[ time_point ] > current_time and responsible_id( node_id ) in broken_ids - started_ids
+            responsible: int = responsible_id( node_id )
+            if responsible not in broken_ids - started_ids:
+                return False
+            # an action that should start now but cannot leaves nothing behind, not even what it needed now
+            return time_of[ time_point ] > current_time or (
+                    nodes[ responsible ][ "type" ] == "A" and time_of[ time_point ] == current_time)
 
         # go from earliest to latest, because a broken node can take away what later ones need
         # repeat until nothing changes, because a node can also break after it has already supported something
@@ -785,31 +796,15 @@ class IPyHOP(object):
             for predicate, assertion_lst in assertions.items():
                 assertions[ predicate ] = [ x for x in assertion_lst if not will_not_happen( x[ 1 ][ 0 ], x[ 0 ] ) ]
 
-        # what has happened and what started actions will still cause belongs to the root, so removing other nodes
-        # cannot affect it
+        # every assertion stays with the node that added it, so a later repair still knows what caused it
         for predicate, change_lst in changes.items():
             value_chronicle.changes[ predicate ][ : ] = [ x[ 1 ] for x in change_lst ]
-            self.change_node_ids[ predicate ] = [
-                0 if responsible_id( x[ 0 ] ) in started_ids or time_of[ x[ 1 ][ 0 ] ] <= current_time else x[ 0 ]
-                for x in change_lst
-            ]
+            self.change_node_ids[ predicate ] = [ x[ 0 ] for x in change_lst ]
             state.changes[ predicate ] = len( change_lst )
         for predicate, persistence_lst in persistences.items():
-            split_persistence_lst: List[ Tuple ] = [ ]
-            for node_id, persistence in persistence_lst:
-                start, end, *rest = persistence
-                if responsible_id( node_id ) in started_ids or time_of[ end ] <= current_time:
-                    split_persistence_lst.append( (0, persistence) )
-                elif time_of[ start ] <= current_time:
-                    # only the part that has happened is protected
-                    split_persistence_lst.append( (0, (start, t_now, *rest)) )
-                    if not will_not_happen( end, node_id ):
-                        split_persistence_lst.append( (node_id, (t_now, end, *rest)) )
-                else:
-                    split_persistence_lst.append( (node_id, persistence) )
-            value_chronicle.persistences[ predicate ][ : ] = [ x[ 1 ] for x in split_persistence_lst ]
-            self.persistence_node_ids[ predicate ] = [ x[ 0 ] for x in split_persistence_lst ]
-            state.persistences[ predicate ] = len( split_persistence_lst )
+            value_chronicle.persistences[ predicate ][ : ] = [ x[ 1 ] for x in persistence_lst ]
+            self.persistence_node_ids[ predicate ] = [ x[ 0 ] for x in persistence_lst ]
+            state.persistences[ predicate ] = len( persistence_lst )
 
         # past and current time points have fixed times, the others cannot be earlier than now
         temporal_constraint_lst: List[ TemporalConstraint ] = [
@@ -819,8 +814,6 @@ class IPyHOP(object):
         ]
         success_flag: bool = stn.add_temporal_constraints_from( temporal_constraint_lst )[ 0 ]
         assert success_flag, "the schedule does not satisfy the temporal network"
-        # started actions keep the constraints that tell when their pending effects happen, all others stay with their node
-        self.constraint_node_ids = [ 0 if x in started_ids else x for x in self.constraint_node_ids ]
         self.constraint_node_ids += [ 0 ] * len( temporal_constraint_lst )
         state.temporal_constraints = len( stn.constraint_lst )
 
@@ -860,18 +853,21 @@ class IPyHOP(object):
 
     # ******************************        Class Method Declaration        ****************************************** #
     # remove everything below the given nodes and what they added to the chronicle, and open them for planning again
+    # two things stay, because they cannot be undone: started actions with all they added move directly below the root,
+    # and what the removed nodes added and has already happened goes to the root
     # this is removeDescendants and unrefineNodes of the repair pseudocode (slide 15), the planner is not called
     # parameters:
     #   node_ids: ids of the nodes to unrefine, actions or goals
-    # returns: ids of the nodes that were unrefined, which differ from node_ids in two ways
+    # returns: ids of the nodes that were unrefined, which differ from node_ids in three ways
     #   a node below another one is left out, because it is removed
     #   an action that should have started by now is replaced by its parent, because it cannot be done in the past
-    # assumptions: _prepare_repair was called for the current plan, so protected facts belong to the root
+    #   a started action directly below the root is left out, because its method was undone in an earlier repair
+    # assumptions: _prepare_repair was called for the current plan, so started actions are marked and time points through
+    #   now are below the root
     # limitations: a time point that a removed node introduced stays if a kept assertion uses it, but without the
     #   constraints of the removed node, so only its place in the old order is left
     #   does not check whether what is kept is still supported, the new decompositions may support it again
     #   the order of later time points used by kept nodes stays, so some repairs are only possible higher up in the tree
-    #   an action directly below the root has no parent to replace it with
     #   cannot be undone
     def _unrefine_nodes( self, node_ids: Set[ int ] ) -> Set[ int ]:
         sol_tree: DiGraph = self.sol_tree
@@ -885,12 +881,23 @@ class IPyHOP(object):
         for node_id in node_ids:
             parent_id: int = next( sol_tree.predecessors( node_id ) )
             is_action: bool = nodes[ node_id ][ "type" ] == "A"
-            if is_action and parent_id != 0 and time_of[ nodes[ node_id ][ "info" ][ 1 ][ 0 ] ] <= current_time:
-                chosen_ids.add( parent_id )
+            if is_action and time_of[ nodes[ node_id ][ "info" ][ 1 ][ 0 ] ] <= current_time:
+                # directly below the root it is all that is left of its method, so there is nothing to undo
+                if parent_id != 0:
+                    chosen_ids.add( parent_id )
             else:
                 chosen_ids.add( node_id )
         below_ids: Set[ int ] = { y for x in chosen_ids for y in descendants( sol_tree, x ) }
         chosen_ids -= below_ids
+        # what has started cannot be undone, so it stays with everything it added
+        for node_id in [ x for x in below_ids if nodes[ x ].get( "started", False ) ]:
+            sol_tree.remove_edge( next( sol_tree.predecessors( node_id ) ), node_id )
+            sol_tree.add_edge( 0, node_id )
+            nodes[ node_id ][ "depth" ] = 1
+            effect_ids: Set[ int ] = descendants( sol_tree, node_id )
+            for effect_id in effect_ids:
+                nodes[ effect_id ][ "depth" ] = 2
+            below_ids -= { node_id } | effect_ids
         removed_owner_ids: Set[ int ] = chosen_ids | below_ids
         removed_time_points: Set[ int ] = {
             nodes[ x ][ "info" ][ 1 ] for x in below_ids if nodes[ x ][ "type" ] == "TOC"
@@ -905,9 +912,16 @@ class IPyHOP(object):
                 (value_chronicle.persistences, self.persistence_node_ids, state.persistences, 2),
         ):
             for predicate, assertion_lst in assertions.items():
-                kept_lst: List[ Tuple ] = [
-                    x for x in zip( owner_ids[ predicate ], assertion_lst ) if x[ 0 ] not in removed_owner_ids
-                ]
+                kept_lst: List[ Tuple ] = [ ]
+                for node_id, assertion in zip( owner_ids[ predicate ], assertion_lst ):
+                    if node_id in removed_owner_ids:
+                        if time_of[ assertion[ 0 ] ] > current_time:
+                            continue
+                        # the past cannot be changed, but only the part of a persistence that has happened is protected
+                        if time_of[ assertion[ time_point_count - 1 ] ] > current_time:
+                            assertion = (assertion[ 0 ], state.t_ordered[ -1 ], *assertion[ 2: ])
+                        node_id = 0
+                    kept_lst.append( (node_id, assertion) )
                 owner_ids[ predicate ] = [ x[ 0 ] for x in kept_lst ]
                 assertion_lst[ : ] = [ x[ 1 ] for x in kept_lst ]
                 counts[ predicate ] = len( kept_lst )
@@ -939,8 +953,9 @@ class IPyHOP(object):
 
         # kept nodes may rely on the order of the time points they use without having added a constraint for it
         # constraints of the root do not count, otherwise a deadline would tie its goal to the old order
+        # those of started actions do not either, their effects happen at fixed times
         for node_id, constraint in zip( self.constraint_node_ids, stn.constraint_lst ):
-            if node_id != 0 and nodes[ node_id ][ "type" ] != "TOC":
+            if node_id != 0 and nodes[ node_id ][ "type" ] != "TOC" and not nodes[ node_id ].get( "started", False ):
                 used_time_points.update( (constraint[ 0 ], constraint[ 2 ]) )
         later_lst: List[ int ] = sorted( used_time_points & later_toc_ids.keys(), key=lambda x: time_of[ x ] )
         order_constraint_lst: List[ TemporalConstraint ] = [
@@ -986,7 +1001,8 @@ class IPyHOP(object):
     # returns: ids of the nodes that added such a persistence, empty if everything is supported
     # assumptions: planning succeeded, so every time point label is linked to the first one
     #   changes at the same time do not contradict each other, and a fact that was never changed is False
-    # limitations: persistences of the root are not checked, they are input or have already happened
+    # limitations: persistences of the root and of started actions are not checked, they are input, have already
+    #   happened, or belong to something that can no longer be stopped
     #   does not check that a fact stays true until the persistence ends, the chronicle checks do that
     def _unsupported_ids( self ) -> Set[ int ]:
         state: ReferenceChronicle = self.state
@@ -1005,7 +1021,8 @@ class IPyHOP(object):
 
             for node_id, persistence in zip( owner_ids, persistence_lst ):
                 # the root (0) owns input facts and the past, which cannot lose their support
-                if node_id == 0:
+                # started actions can no longer be stopped, so nothing could be done about them
+                if node_id == 0 or self.sol_tree.nodes[ node_id ].get( "started", False ):
                     continue
 
                 # a persistence is (start label, end label, predicate, *args, bool)

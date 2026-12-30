@@ -9,7 +9,7 @@ from typing import Deque, Dict, FrozenSet, Iterator, List, Optional, Tuple
 import networkx as nx
 
 from examples.button_maze.button_maze_actions import (Button, ButtonMazeReferenceChronicle, ButtonMazeValueChronicle,
-    Connection, Location, MoveCall, Patient, PressButtonCall, StabilizeCall)
+    Connection, FinishOrganizeCall, Location, MoveCall, Patient, PressButtonCall, StabilizeCall)
 from ipyhop import (ChronicleInterface, ObjectVarChange, ObjectVarPersistence, RestorationTuple,
     TemporalConstraint, TemporalMethodOutput, TemporalMethods,
     TemporalNetwork, TemporalRestorationTuple)
@@ -94,6 +94,17 @@ def path_planning_helper(start_loc, end_loc, ):
 #                     # break
 
 # identify all patients that are unstable, make appropriate goals, constrain and order is_stable goals
+# ends with the closing action finish_organize, which starts once all of them are stable and makes the goal true
+# parameters:
+#   reference_chronicle: how much of value_chronicle is currently in effect
+#   value_chronicle: facts, temporal network and maze layout, updated while a yielded option is in use
+#   temporal_goal: (time point label, "is_organized", True)
+# returns: iterator of options, one for each order of the patients that is possible, each a tuple of what is needed to
+#   undo it and its subgoals
+# assumptions: the goal leaves one time unit for the closing action after the last patient is stable, see the domain
+#   description in button_maze_actions.py
+# limitations: patients that are explicitly not stable at the start only work if there is one, the time points of the
+#   others are not known to be later than the start
 def tgm_organize_stabilization_goals(
         reference_chronicle: ButtonMazeReferenceChronicle, value_chronicle: ButtonMazeValueChronicle,
         temporal_goal: OrganizedGoal,
@@ -117,6 +128,9 @@ def tgm_organize_stabilization_goals(
     subgoal_lst: List[ StabilizeGoal ] = [
         (tp, "is_stable", patient, True) for patient, tp in zip( unstable_patient_lst, is_stable_time_point_lst )
     ]
+    # start of the closing action
+    t_finish: int = CI.get_n_new_time_point_labels( value_chronicle, 1 )[ 0 ]
+    finish_call: FinishOrganizeCall = ("finish_organize", (t_finish, t_end))
     # patients remain stable after being stabilized
     persistence_assertion_lst: List[ ObjectVarPersistence ] = [
         (tp, t_end, "is_stable", patient, True) for patient, tp in zip( unstable_patient_lst, is_stable_time_point_lst )
@@ -137,7 +151,9 @@ def tgm_organize_stabilization_goals(
             ),
     )
     for ordering in permuted_ordering:
-        temporal_constraint_lst: List[ TemporalConstraint ] = [ *proto_temporal_constraint_lst ]
+        temporal_constraint_lst: List[ TemporalConstraint ] = [
+            *proto_temporal_constraint_lst, (t_end, "==", t_finish, 1),
+        ]
         # order the patient time points
         for i in range( len( ordering ) ):
             index_0: int = ordering[ i ]
@@ -150,11 +166,11 @@ def tgm_organize_stabilization_goals(
                 )
             else:
                 temporal_constraint_lst.append(
-                        (tp_0, "==", t_end, 0),
+                        (tp_0, "<=", t_finish, 0),
                 )
 
         # change assertions
-        change_assertion_lst: List[ ObjectVarChange ] = [ temporal_goal ]
+        change_assertion_lst: List[ ObjectVarChange ] = [ ]
 
         # initialize rollback data structures
         temporal_restoration_tup: TemporalRestorationTuple = ([ ], [ ], [ ])
@@ -167,7 +183,8 @@ def tgm_organize_stabilization_goals(
                 change_update_dict=change_update_dict, persistence_update_dict=persistence_update_dict,
         ):
             restoration_tup: RestorationTuple = (new_reference_chronicle, temporal_restoration_tup)
-            method_output: TemporalMethodOutput = (restoration_tup, subgoal_lst)  # type: ignore
+            # a new list for every order, because the planner adds time points to it
+            method_output: TemporalMethodOutput = (restoration_tup, [ *subgoal_lst, finish_call ])  # type: ignore
             yield method_output
             # break
 
