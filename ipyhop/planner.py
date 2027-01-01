@@ -80,6 +80,10 @@ class IPyHOP(object):
 
         # when True will perform branch cycle checking, when False will not
         self.branch_cycle_check_flag = False
+        # whether temporal planning skips situations that have already failed, can be turned off to compare
+        self.skip_failed_situations: bool = True
+        # descriptions of the situations that have failed in the current search, see _describe_situation
+        self.failed_situations: Set[ Tuple ] = set()
 
 
         # temporal planning additions
@@ -216,6 +220,8 @@ class IPyHOP(object):
             self.state.temporal_constraints = len( value_chronicle.temporal_network.constraint_lst )
             self.constraint_node_ids = [ 0 ] * self.state.temporal_constraints
         self.sol_tree = DiGraph()
+        # what failed for another problem can work for this one
+        self.failed_situations = set()
 
         self.node_id_visit_order: List[ int ] = [ 0 ]
         _id = 0
@@ -578,6 +584,143 @@ class IPyHOP(object):
                     break
 
     # ******************************        Class Method Declaration        ****************************************** #
+    # describe everything that the rest of the search depends on, without using the labels of time points
+    # if two situations have equal descriptions, they only differ in their labels: there is a one to one mapping between
+    # the labels under which everything below is the same, so whatever fails in one also fails in the other
+    # example: the agent goes 0 -> 1 -> 0 in one branch and waits in another, both are at 0 at time 2
+    #   the descriptions differ, because the changes of the agent's location are part of them
+    #   if the same way is found through another order of the same choices, the descriptions are equal
+    # parameters:
+    #   state: how much of the value chronicle is in effect, and which time points are placed
+    # returns: tuple of nested tuples, to be compared with other descriptions by ==
+    # assumptions: temporal planning, and state belongs to the current solution tree and value chronicle
+    #   methods and actions only depend on their arguments, the facts, the bounds between time points, and which time
+    #   points are the first and the current one, not on the numbers used as labels or on anything outside the planner
+    #   arguments of facts, goals and actions can be hashed
+    # limitations: some situations that are really equal get different descriptions, they are then searched again
+    #   this happens if facts were added in another order, or if time points cannot be told apart by their use
+    def _describe_situation( self, state: ReferenceChronicle ) -> Tuple:
+        sol_tree: DiGraph = self.sol_tree
+        nodes = sol_tree.nodes
+        value_chronicle: ValueChronicle = self.value_chronicle
+        stn: TemporalNetwork = value_chronicle.temporal_network
+        start: int = state.t_ordered[ 0 ]
+        now: int = state.t_ordered[ -1 ]
+
+        # smallest and largest time between two time points, None if they are not linked
+        def get_bounds( x: int, y: int ) -> Optional[ Tuple[ int, int ] ]:
+            return (0, 0) if x == y else stn.get_offset_bounds( x, y )
+
+        # STEP 1: collect everything that matters, as (kind, labels, rest) with the labels separate from the rest
+        # what is still to do, in any order because the order of the nodes only decides what is tried first
+        node_entries: List[ Tuple ] = [ ]
+        last_id: int = self.node_id_visit_order[ -1 ]
+        last_node: Dict = nodes[ last_id ]
+        for node_id in nodes:
+            node: Dict = nodes[ node_id ]
+            node_type: str = node[ "type" ]
+            info: Tuple = node[ "info" ]
+            is_open: bool = node[ "status" ] == "O"
+
+            # an action is (name, labels, *args)
+            # finished ones matter as well, because an action that is an exact copy of another one is not allowed
+            if node_type == "A":
+                node_entries.append( ("A", info[ 1 ], (is_open, info[ 0 ], info[ 2: ])) )
+            # other nodes that are closed are done, what they added is part of the facts
+            elif not is_open:
+                continue
+            # a goal is (label, *fact)
+            elif node_type == "G":
+                # a goal that only repeats the goal refined just before it cannot be selected next, but it can be later
+                is_repeat: bool = (
+                        last_node[ "type" ] == "G" and sol_tree.has_edge( last_id, node_id ) and
+                        last_node[ "info" ][ 1: ] == info[ 1: ] and
+                        get_bounds( last_node[ "info" ][ 0 ], info[ 0 ] ) == (0, 0)
+                )
+                node_entries.append( ("G", (info[ 0 ],), (info[ 1: ], is_repeat, len( node[ "available_methods" ] ))) )
+            # a time point that is still to be placed is ("TOC", label)
+            elif node_type == "TOC":
+                node_entries.append( ("TOC", (info[ 1 ],), tuple( node[ "seperation_condition_lst" ] )) )
+            # effects of an action are ("TSA", label, changes), and a change is (label, *fact)
+            elif node_type == "TSA":
+                change_lst: List[ Tuple ] = info[ 2 ]
+                node_entries.append(
+                        ("TSA", (info[ 1 ], *(x[ 0 ] for x in change_lst)), tuple( x[ 1: ] for x in change_lst ))
+                )
+            # a goal that is still to be verified is described by the goal itself, which is the parent
+            elif node_type == "VG":
+                goal: Tuple = nodes[ next( sol_tree.predecessors( node_id ) ) ][ "info" ]
+                node_entries.append( ("VG", (goal[ 0 ],), goal[ 1: ]) )
+            # a node type that is added later must not be left out without anyone noticing
+            else:
+                raise (ValueError( "Invalid node type for temporal planning: " + node_type ))
+
+        # the facts in effect, in the order they were added because a method can look at the first or the last entry
+        fact_entries: List[ Tuple ] = [ ("start", (start,), ()), ("now", (now,), ()) ]
+        for predicate, count in state.changes.items():
+            # a change is (label, *fact)
+            fact_entries += [ ("change", x[ :1 ], x[ 1: ]) for x in value_chronicle.changes[ predicate ][ :count ] ]
+        for predicate, count in state.persistences.items():
+            # a persistence is (start label, end label, *fact)
+            for owner_id, x in zip(
+                    self.persistence_node_ids[ predicate ][ :count ],
+                    value_chronicle.persistences[ predicate ][ :count ],
+            ):
+                # _unsupported_ids does not check persistences of the root and of started actions
+                is_checked: bool = owner_id != 0 and not nodes[ owner_id ].get( "started", False )
+                fact_entries.append( ("persistence", x[ :2 ], (x[ 2: ], is_checked)) )
+
+        # STEP 2: give each label a number that only depends on what the time point is used for
+        # a label that nothing uses is left out: it is placed already, and no later step looks at it
+        uses: Dict[ int, List[ str ] ] = { }
+        for entries, is_ordered in ((node_entries, False), (fact_entries, True)):
+            for i, (kind, labels, rest) in enumerate( entries ):
+                for position, label in enumerate( labels ):
+                    # the times of the other labels in the entry help to tell similar time points apart
+                    times: List = [ get_bounds( start, x ) for x in labels ]
+                    use: Tuple = (kind, i if is_ordered else -1, position, rest, times)
+                    uses.setdefault( label, [ ] ).append( repr( use ) )
+        # repr because the entries can contain values that Python cannot compare by size
+        sorted_labels: List[ int ] = sorted( uses, key=lambda x: (get_bounds( start, x ) or (), sorted( uses[ x ] )) )
+        number_of: Dict[ int, int ] = { x: i for i, x in enumerate( sorted_labels ) }
+
+        # STEP 3: put it together, with numbers instead of labels
+        # a wrong number cannot make different situations look equal, because all of the entries and bounds are compared
+        def replace_labels( entries: List[ Tuple ] ) -> List[ Tuple ]:
+            return [ (kind, tuple( number_of[ x ] for x in labels ), rest) for kind, labels, rest in entries ]
+
+        return (
+            tuple( sorted( replace_labels( node_entries ), key=repr ) ),
+            tuple( replace_labels( fact_entries ) ),
+            # bounds of every pair, since two time points can each be free but depend on each other
+            tuple( get_bounds( x, y ) for i, x in enumerate( sorted_labels ) for y in sorted_labels[ i + 1: ] ),
+        )
+
+    # ******************************        Class Method Declaration        ****************************************** #
+    # like select_next_open_node, but selects nothing if the same situation has already failed completely
+    # parameters:
+    #   _iter: iteration number, only used for printing
+    #   state: how much of the value chronicle is in effect, and which time points are placed
+    #   value_chronicle: facts and temporal network
+    # returns: iterator of node ids, empty if the situation has failed before
+    # assumptions: the iterator is used up only if everything that follows from each of its nodes has failed
+    #   that is how _planning uses it: it goes on to the next node only after the last one has failed in every way
+    #   the other assumptions are those of _describe_situation
+    # limitations: keeps the description of every failed situation, so it needs memory for each of them
+    def _select_unless_failed( self, _iter: int, state: ReferenceChronicle, value_chronicle: ValueChronicle
+                               ) -> Iterator[ int ]:
+        # this line runs when the first node is asked for, which is right after the iterator was made
+        situation: Tuple = self._describe_situation( state )
+        # the whole description is compared and not only its hash, so two different situations are never mixed up
+        if situation in self.failed_situations:
+            return
+        yield from self.select_next_open_node( _iter, state, value_chronicle )
+        # only reached once every node was tried and failed, a situation that led to the plan never gets here
+        # if _repair_iteration rejects a plan it searches on, and a rejected plan counts as a failure as well
+        # that is right, because _unsupported_ids only looks at facts and times, which are part of the description
+        self.failed_situations.add( situation )
+
+    # ******************************        Class Method Declaration        ****************************************** #
     # copy everything that a repair changes, so that the plan can be put back if the repair fails
     # backtracking cannot do this, because a repair also removes things from the middle of the plan
     # parameters: none
@@ -655,6 +798,8 @@ class IPyHOP(object):
     #   the search is not bounded, so it can take very long if there is no repair
     def _repair_iteration( self, node_ids: Set[ int ] ) -> bool:
         self._unrefine_nodes( node_ids )
+        # every iteration keeps other choices, so start without the situations that failed in an earlier one
+        self.failed_situations = set()
         self.iterations += self._planning( 0 )
 
         # the search only checks what it adds, so its result can take away the support of a kept choice
@@ -1214,6 +1359,15 @@ class IPyHOP(object):
         return unsupported_ids
 
     # ******************************        Class Method Declaration        ****************************************** #
+    # search until every node is refined, or until everything was tried and failed
+    # parameters:
+    #   root_node_id: id of the root of the solution tree
+    # returns: number of iterations, the result is in the solution tree: the root is closed (C) if there is a plan, and
+    #   open (O) if there is none
+    # assumptions: the solution tree, self.state and node_id_visit_order belong together, as plan(), _unrefine_nodes and
+    #   _backtrack leave them
+    # limitations: the search is not bounded, so it can take very long
+    #   temporal planning only skips failed situations without a depth limit, cycle check and blacklist
     def _planning(self, root_node_id):
         is_temporal = self.is_temporal
         value_chronicle = self.value_chronicle
@@ -1229,6 +1383,11 @@ class IPyHOP(object):
         # for initial planning the root node id is used and considered closed
         verbose = self._verbose
         need_new_curr_node = False
+        # a depth limit, the cycle check and the blacklist make failure depend on something that is not in the description
+        # of a situation: the depth of a node, the states before it, and the numbers used as labels
+        if (is_temporal and self.skip_failed_situations and self.max_depth is None and
+                not self.branch_cycle_check_flag and not self.blacklist):
+            select_next_open_node = self._select_unless_failed
         while True:
             _iter += 1
             # assert _iter < 1000
