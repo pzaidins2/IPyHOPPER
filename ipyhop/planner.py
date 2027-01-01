@@ -10,6 +10,7 @@ from __future__ import division, division, print_function, print_function
 import keyword
 import re
 from copy import deepcopy
+from heapq import heappop, heappush
 from typing import Any, Dict, Hashable, Iterator, List, Optional, Set, Tuple, Union, cast
 
 from networkx import DiGraph, ancestors, bfs_successors, descendants, dfs_preorder_nodes, dfs_successors, is_tree, \
@@ -642,8 +643,130 @@ class IPyHOP(object):
                 setattr( owner, name, value )
 
     # ******************************        Class Method Declaration        ****************************************** #
-    # repair the last temporal plan after something unexpected was observed, with a single repair iteration
+    # do one repair iteration: undo what is below the given nodes, keep all other choices, and search for new refinements
+    # this is unrefineNodes and the call of the planner in the repair pseudocode (slide 15)
+    # parameters:
+    #   node_ids: ids of the nodes to unrefine, actions or goals
+    # returns: True if a repair was found, the solution tree and the chronicle then contain it
+    #   False if there is none that keeps all other choices, the kept choices are then lost as well
+    # assumptions: _prepare_repair was called for the current plan, and no search was done since
+    # limitations: does not restore anything after a failure, use _save_plan before and _restore_plan after it
+    #   does not update schedule_dict and sol_plan for the repaired plan
+    #   the search is not bounded, so it can take very long if there is no repair
+    def _repair_iteration( self, node_ids: Set[ int ] ) -> bool:
+        self._unrefine_nodes( node_ids )
+        self.iterations += self._planning( 0 )
+
+        # the search only checks what it adds, so its result can take away the support of a kept choice
+        # such a result is not a repair, reopen the last node as if it had failed and search for the next result
+        # the root is closed (C) as long as the search has a result, and open (O) once every option has failed
+        root = self.sol_tree.nodes[ 0 ]
+        while root[ "status" ] == "C" and self._unsupported_ids():
+            self._backtrack( closed_node_backtrack=True )
+            self.iterations += self._planning( 0 )
+        return root[ "status" ] == "C"
+
+    # ******************************        Class Method Declaration        ****************************************** #
+    # work out which nodes really have to be unrefined to unrefine the given ones
+    # parameters:
+    #   node_ids: ids of actions or goals
+    # returns: ids of the nodes to unrefine, which differ from node_ids in three ways
+    #   a node below another one is left out, because it is removed
+    #   an action that should have started by now is replaced by its parent, because it cannot be done in the past
+    #   a started action directly below the root is left out, because its method was undone in an earlier repair
+    # assumptions: _prepare_repair was called for the current plan, so the last ordered time point is the current time
+    # limitations: none
+    def _nodes_to_unrefine( self, node_ids: Set[ int ] ) -> Set[ int ]:
+        sol_tree: DiGraph = self.sol_tree
+        nodes = sol_tree.nodes
+        # scheduled time of every time point label in the old plan
+        time_of: Dict[ int, int ] = self.schedule_dict
+        current_time: int = time_of[ self.state.t_ordered[ -1 ] ]
+
+        chosen_ids: Set[ int ] = set()
+        for node_id in node_ids:
+            parent_id: int = next( sol_tree.predecessors( node_id ) )
+            is_action: bool = nodes[ node_id ][ "type" ] == "A"
+            # an action is (name, labels, *args) and starts at its first label
+            if is_action and time_of[ nodes[ node_id ][ "info" ][ 1 ][ 0 ] ] <= current_time:
+                # too late to do this action differently, only the method that chose it can be replaced
+                # directly below the root it is all that is left of its method, so there is nothing to undo
+                if parent_id != 0:
+                    chosen_ids.add( parent_id )
+            else:
+                # goals, and actions that are still to come, can be refined again themselves
+                chosen_ids.add( node_id )
+
+        # unrefining a node removes everything below it, so chosen nodes below another chosen one are not needed
+        return chosen_ids - { y for x in chosen_ids for y in descendants( sol_tree, x ) }
+
+    # ******************************        Class Method Declaration        ****************************************** #
+    # do repair iterations until one finds a repair, moving up in the tree after each failure
+    # this is the loop of the repair pseudocode (slide 15), with two differences: the broken nodes are unrefined before
+    # moving up, and every combination of how far each of them moves up is tried instead of a single way up
+    # example: a is below input goal A and b is below input goal B, and both a and b are broken
+    #   0 levels up: { a, b }
+    #   1 level up:  { A, b } and { a, B }, the one whose node moved up from an earlier time comes first
+    #   2 levels up: { A, B }, reached from both sets before it but only tried once
+    # parameters:
+    #   broken_ids: ids of the broken nodes, from _prepare_repair
+    # returns: True if a repair was found, the solution tree and the chronicle then contain it
+    #   False if there is none for any combination, the plan is then as it was before the call
+    # assumptions: _prepare_repair was called for the current plan, and no search was done since
+    # limitations: input goals that are not above a broken node are never unrefined
+    #   a search that does not end keeps all later combinations from being tried
+    def _repair_loop( self, broken_ids: Set[ int ] ) -> bool:
+        # start with the broken nodes themselves, as sorted tuples so that equal sets are also equal here
+        first_ids: Tuple[ int, ... ] = tuple( sorted( self._nodes_to_unrefine( broken_ids ) ) )
+
+        # sets of nodes that are still to be tried, as (levels moved up, time of the node that moved last, node ids)
+        # heappop takes the smallest entry and compares from left to right, which gives the order of decision 17:
+        # fewest levels first to keep as much of the old plan as possible, and the earliest node first among equals
+        # node ids only decide if both are equal, nothing has moved yet in the first entry, so its time does not matter
+        queue: List[ Tuple ] = [ (0, 0, first_ids) ]
+
+        # every set that was ever put in the queue, because the same set can be reached in different orders
+        # every iteration starts from the same plan, so trying exactly the same set again could only fail again
+        added_sets: Set[ Tuple[ int, ... ] ] = { first_ids }
+
+        while queue:
+            level_count, _, node_ids = heappop( queue )
+
+            # try this set, a failed iteration leaves the plan damaged, so copy it first and put it back afterwards
+            saved_plan: Dict[ str, Dict[ str, Any ] ] = self._save_plan()
+            if self._repair_iteration( { *node_ids } ):
+                return True
+            self._restore_plan( saved_plan )
+
+            # the set failed, so add every set in which one of its nodes has moved up one level
+            # restoring has replaced the tree, so its nodes have to be looked up again
+            nodes = self.sol_tree.nodes
+            for node_id in node_ids:
+                parent_id: int = next( self.sol_tree.predecessors( node_id ) )
+                # input goals are directly below the root and cannot move up
+                if parent_id == 0:
+                    continue
+
+                # adding the parent is enough, _nodes_to_unrefine leaves out the node because it is below its parent
+                # other nodes of the set below the same parent are left out too, so they move up together
+                new_ids: Tuple[ int, ... ] = tuple( sorted( self._nodes_to_unrefine( { *node_ids, parent_id } ) ) )
+                if new_ids in added_sets:
+                    continue
+                added_sets.add( new_ids )
+
+                # the time of an action is its start, which is its first label: (name, labels, *args)
+                # the time of a goal is when it has to hold: (label, *fact)
+                info: Tuple = nodes[ node_id ][ "info" ]
+                time_point: int = info[ 1 ][ 0 ] if nodes[ node_id ][ "type" ] == "A" else info[ 0 ]
+                heappush( queue, (level_count + 1, self.schedule_dict[ time_point ], new_ids) )
+
+        # every combination has failed, up to the input goals above the broken nodes
+        return False
+
+    # ******************************        Class Method Declaration        ****************************************** #
+    # repair the last temporal plan after something unexpected was observed
     # undoes what is below the broken nodes, keeps all other choices, and searches for new decompositions
+    # if that fails, it moves up in the tree and undoes more, see _repair_loop
     # parameters:
     #   current_time: time value at which repair starts, has to be later than t_min of the temporal network
     #   observation_lst: facts observed at current_time, as (predicate, *args, bool)
@@ -652,7 +775,7 @@ class IPyHOP(object):
     #   None if no plan repair exists within the classes of repair this function can produce, see
     #   .claude/repair_classes.md
     # assumptions: those of _prepare_repair
-    # limitations: does not move up in the tree if the search fails
+    # limitations: input goals that are not above a broken node are never undone
     #   if no repair is found, the old plan is restored without the observations, although it does not fit them
     #   the next call then has to include these observations again, if they still hold
     #   the search is not bounded, so a problem without a repair can take very long
@@ -670,22 +793,13 @@ class IPyHOP(object):
             self.schedule_dict[ nodes[ x ][ "info" ][ 1 ][ 0 ] ] <= current_time
         }
 
-        if broken_ids:
-            self._unrefine_nodes( broken_ids )
-            self.iterations += self._planning( 0 )
+        if broken_ids and not self._repair_loop( broken_ids ):
+            # a failed repair leaves the old plan as it was, so the caller can try again with other observations
+            self._restore_plan( saved_plan )
+            return None
 
-            # the search only checks what it adds, so its result can take away the support of a kept choice
-            # such a result is not a repair, reopen the last node as if it had failed and search for the next result
-            # the root is closed (C) as long as the search has a result, and open (O) once every option has failed
-            while nodes[ 0 ][ "status" ] == "C" and self._unsupported_ids():
-                self._backtrack( closed_node_backtrack=True )
-                self.iterations += self._planning( 0 )
-
-            if nodes[ 0 ][ "status" ] == "O":
-                # a failed repair leaves the old plan as it was, so the caller can try again with other observations
-                self._restore_plan( saved_plan )
-                return None
-
+        # a failed repair iteration replaces the tree, so older references to it are out of date
+        nodes = self.sol_tree.nodes
         # kept actions can run at other times than before, so all times are worked out again
         self.schedule_dict = self.value_chronicle.temporal_network.assign_values_to_time_points()
         # sol_plan keeps the labels, as after plan()
@@ -926,10 +1040,7 @@ class IPyHOP(object):
     # this is removeDescendants and unrefineNodes of the repair pseudocode (slide 15), the planner is not called
     # parameters:
     #   node_ids: ids of the nodes to unrefine, actions or goals
-    # returns: ids of the nodes that were unrefined, which differ from node_ids in three ways
-    #   a node below another one is left out, because it is removed
-    #   an action that should have started by now is replaced by its parent, because it cannot be done in the past
-    #   a started action directly below the root is left out, because its method was undone in an earlier repair
+    # returns: ids of the nodes that were unrefined, see _nodes_to_unrefine for how they differ from node_ids
     # assumptions: _prepare_repair was called for the current plan, so started actions are marked and time points through
     #   now are below the root
     # limitations: a time point that a removed node introduced stays if a kept assertion uses it, but without the
@@ -945,18 +1056,8 @@ class IPyHOP(object):
         time_of: Dict[ int, int ] = self.schedule_dict
         current_time: int = time_of[ state.t_ordered[ -1 ] ]
 
-        chosen_ids: Set[ int ] = set()
-        for node_id in node_ids:
-            parent_id: int = next( sol_tree.predecessors( node_id ) )
-            is_action: bool = nodes[ node_id ][ "type" ] == "A"
-            if is_action and time_of[ nodes[ node_id ][ "info" ][ 1 ][ 0 ] ] <= current_time:
-                # directly below the root it is all that is left of its method, so there is nothing to undo
-                if parent_id != 0:
-                    chosen_ids.add( parent_id )
-            else:
-                chosen_ids.add( node_id )
+        chosen_ids: Set[ int ] = self._nodes_to_unrefine( node_ids )
         below_ids: Set[ int ] = { y for x in chosen_ids for y in descendants( sol_tree, x ) }
-        chosen_ids -= below_ids
         # what has started cannot be undone, so it stays with everything it added
         for node_id in [ x for x in below_ids if nodes[ x ].get( "started", False ) ]:
             sol_tree.remove_edge( next( sol_tree.predecessors( node_id ) ), node_id )

@@ -4,6 +4,8 @@ File Description: unit testing for temporal blocks world domain
 """
 from typing import Collection, Dict, List, Optional, Tuple
 
+from itertools import product
+
 from networkx import descendants
 import pytest
 from ordered_set import OrderedSet
@@ -909,6 +911,82 @@ def test_plan_repair_again_after_none():
     assert planner.value_chronicle is value_chronicle
     repaired_plan = planner.plan_repair( 2, [ ("at", 0, True), ("at", 1, False) ] )
     assert_valid_repair( planner, repaired_plan, value_chronicle, goal_lst, 2 )
+
+
+# a broken move has no other refinement, so the goal above it has to be undone too
+# parameters: none
+# returns: None
+# assumptions: the first repair plans a move that the second observation makes impossible
+# limitations: moving up one level is enough in both cases
+def test_plan_repair_moves_up():
+    connections = [ (0, 1), (1, 0), (1, 2), (2, 1), (2, 3), (3, 2) ]
+    for trip, first_repair, second_repair in (
+            # the agent should go from 1 back to 0 for the button, but is seen at 0 already
+            (
+                    dict( connections=connections, gates=[ (1, 2), (3, 2) ], goal_loc=3, open_time=3, deadline=12 ),
+                    (1, [ ("is_open", (1, 2), False), ("is_open", (3, 2), False) ]),
+                    (2, [ ("at", 0, True), ("at", 1, False) ]),
+            ),
+            # two input goals, and the move back to the button fails
+            (
+                    dict(
+                            connections=connections[ :4 ], gates=[ (1, 2) ], goal_loc=1, open_time=3, deadline=8,
+                            first_goal_loc=2,
+                    ),
+                    (2, [ ("is_open", (1, 2), False) ]),
+                    (3, [ ("at", 1, True), ("at", 0, False) ]),
+            ),
+    ):
+        planner, value_chronicle = plan_trip( **trip )
+        nodes = planner.sol_tree.nodes
+        goal_lst = [ nodes[ x ][ "info" ] for x in planner.sol_tree.successors( 0 ) if nodes[ x ][ "type" ] == "G" ]
+        for current_time, observation_lst in (first_repair, second_repair):
+            repaired_plan = planner.plan_repair( current_time, observation_lst )
+            assert_valid_repair( planner, repaired_plan, value_chronicle, goal_lst, current_time )
+
+
+# if no repair iteration works, every combination of levels is tried once, fewest levels first, and the plan is restored
+# parameters:
+#   monkeypatch: pytest fixture, used to make every repair iteration fail
+# returns: None
+# assumptions: both input goals still have a move to do at t=1, so both moves can be unrefined themselves
+# limitations: does not check the order of sets with the same number of levels
+def test_plan_repair_tries_all_combinations(monkeypatch):
+    connections = [ (0, 1), (1, 0), (1, 2), (2, 1), (2, 3), (3, 2) ]
+    planner, _ = plan_trip( connections, [ ], 1, deadline=12, first_goal_loc=3 )
+    planner._prepare_repair( 1, [ ] )
+    tree, nodes = planner.sol_tree, planner.sol_tree.nodes
+
+    # the node itself and everything above it, without the root
+    def way_up(node_id: int) -> List[ int ]:
+        return [ ] if node_id == 0 else [ node_id, *way_up( next( tree.predecessors( node_id ) ) ) ]
+
+    # one move below each input goal that has not started, with everything above it
+    later_ids = [ x for x in nodes if nodes[ x ][ "type" ] == "A" and not nodes[ x ][ "started" ] ]
+    goal_ids = [ x for x in tree.successors( 0 ) if nodes[ x ][ "type" ] == "G" ]
+    ways = [ way_up( max( x for x in later_ids if way_up( x )[ -1 ] == goal_id ) ) for goal_id in goal_ids ]
+    assert len( ways ) == 2 and all( len( x ) > 2 for x in ways )
+
+    # changes the plan like a real iteration does, so that restoring it is checked too
+    tried = [ ]
+    unrefine_nodes = planner._unrefine_nodes
+
+    def failed_iteration(node_ids: set) -> bool:
+        tried.append( frozenset( node_ids ) )
+        unrefine_nodes( node_ids )
+        return False
+
+    monkeypatch.setattr( planner, "_repair_iteration", failed_iteration )
+    old_infos, old_schedule = { x: nodes[ x ][ "info" ] for x in nodes }, { **planner.schedule_dict }
+    assert not planner._repair_loop( { way[ 0 ] for way in ways } )
+
+    assert len( tried ) == len( { *tried } )
+    assert { *tried } == { frozenset( x ) for x in product( *ways ) }
+    level_counts = [ sum( way.index( x ) for way in ways for x in ids if x in way ) for ids in tried ]
+    assert level_counts == sorted( level_counts )
+    new_nodes = planner.sol_tree.nodes
+    assert { x: new_nodes[ x ][ "info" ] for x in new_nodes } == old_infos
+    assert planner.schedule_dict == old_schedule
 
 
 # the subtree of an input goal and everything it added to the chronicle, to compare before and after a repair
