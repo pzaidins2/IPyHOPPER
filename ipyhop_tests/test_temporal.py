@@ -3,7 +3,7 @@
 File Description: unit testing for methods of TemporalNetwork class of temporal.py
 """
 import itertools
-from typing import List
+from typing import Dict, List, Tuple
 
 import pytest
 
@@ -930,6 +930,73 @@ def test_remove_temporal_constraints_1():
     test_stn.remove_temporal_constraints( { 0 } )
     assert test_stn.add_temporal_constraints_from( [ (1, "==", 0, 8) ] )[ 0 ]
     assert test_stn.get_offset_bounds( 0, 2 ) == (9, 20)
+
+
+# bounds of every edge in a network, to compare networks
+# parameters:
+#   stn: temporal network
+# returns: dictionary from (x, y) with x < y to the smallest and largest value of x - y
+# assumptions: none
+# limitations: leaves out time points that are not linked to any other
+def get_bounds( stn: TemporalNetwork ) -> Dict[ Tuple[ int, int ], Tuple[ int, int ] ]:
+    return {
+        (min( x, y ), max( x, y )): (edge[ "min_delta_t" ], edge[ "max_delta_t" ])
+        for x, y, edge in stn.min_stn.edges.data()
+    }
+
+
+# a constraint that joins two separate parts of the network also tightens bounds inside of them
+# linked time points are at most the range apart, and that can rule out times that were possible in one part alone
+# parameters: none
+# returns: None
+# assumptions: none
+# limitations: only joins parts with two time points each
+def test_join_parts_0():
+    stn = TemporalNetwork( 0, 10 )
+    # 0 is before 1, and separately 3 is at most 3 before 2
+    assert stn.add_temporal_constraints_from( [ (0, "<", 1, 0), (3, ">=", 2, -3) ] )[ 0 ]
+    # 3 is at least 3 after 0
+    assert stn.add_temporal_constraints_from( [ (3, ">=", 0, 3) ] )[ 0 ]
+    assert get_bounds( stn ) == {
+        (0, 1): (-10, -1), (0, 2): (-10, 7), (0, 3): (-10, -3),
+        # 2 is at most 10 after 0 and 1 is at least 1 after 0, so 2 is at most 9 after 1
+        (1, 2): (-9, 10), (1, 3): (-9, 7), (2, 3): (-10, 3),
+    }
+
+
+# two parts that fit into the range on their own can be too long together
+# parameters: none
+# returns: None
+# assumptions: none
+# limitations: none
+def test_join_parts_1():
+    stn = TemporalNetwork( 0, 6 )
+    # 1 is 1 or 2 before 0 and more than 2 before 4, and separately 3 is 3 before 2
+    constraint_lst: List[ TemporalConstraint ] = [ (0, ">=", 1, 1), (1, ">", 0, -3), (4, ">", 1, 2), (3, "==", 2, -3) ]
+    assert stn.add_temporal_constraints_from( constraint_lst )[ 0 ]
+    old_bounds = get_bounds( stn )
+    # 3 would be at least 3 after 4, so 2 would be at least 9 after 1
+    assert not stn.add_temporal_constraints_from( [ (3, ">", 4, 2) ] )[ 0 ]
+    assert get_bounds( stn ) == old_bounds
+
+
+# undoing several constraints at once also works if they link time points that were not linked before
+# parameters: none
+# returns: None
+# assumptions: none
+# limitations: none
+def test_restore_graph_unlinked():
+    stn = TemporalNetwork( 0, 10 )
+    assert stn.add_temporal_constraints_from( [ (0, "<=", 1, 0), (2, "<=", 3, 0) ] )[ 0 ]
+    old_bounds = get_bounds( stn )
+    # the first constraint adds an edge between 1 and 2, and the second one changes it
+    success_flag, *restoration_tuple = stn.add_temporal_constraints_from( [ (1, "<=", 2, 0), (1, "<=", 2, -3) ] )
+    assert success_flag
+    stn.restore_graph( *restoration_tuple )
+    assert get_bounds( stn ) == old_bounds
+    # the same if adding them fails, 1 cannot be both before and after 2
+    assert not stn.add_temporal_constraints_from( [ (1, "<=", 2, 0), (1, "<=", 2, -3), (1, ">", 2, 0) ] )[ 0 ]
+    assert get_bounds( stn ) == old_bounds
 
 
 """

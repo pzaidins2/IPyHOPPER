@@ -3,6 +3,7 @@
 File Description: class and methods for manipulating temporal constraints in the form of simple temporal networks
 """
 
+from collections import Counter
 from copy import deepcopy
 from typing import Collection, Dict, List, Optional, Tuple, Union, cast
 
@@ -257,7 +258,15 @@ class TemporalNetwork:
         return (success_flag, node_add_lst, edge_add_lst, edge_remove_lst)
 
 
-    # restore graph given added nodes, added edges, and removed edges
+    # undo changes that were made by adding constraints
+    # parameters:
+    #   node_add_lst: time points that were added
+    #   edge_add_lst: new version of every edge that was changed or added, oldest first
+    #   edge_remove_lst: version from before the change of every edge that was changed, oldest first
+    # returns: None
+    # assumptions: the lists come from add_temporal_constraints_from, for one call or several joined in the same order
+    #   nothing was changed since, or everything that was is undone already
+    # limitations: does not shorten constraint_lst, call forget_newest_constraints as well
     def restore_graph( self, node_add_lst: List[int], edge_add_lst: List[NetEdgeInput],
                        edge_remove_lst: List[NetEdgeInput] ):
         graph: Graph = self.min_stn
@@ -267,89 +276,162 @@ class TemporalNetwork:
         print( edge_add_lst )
         print( edge_remove_lst )
 
+        # several constraints can change the same edge one after another, and each change is in the lists
+        # every change of an edge adds its new version and removes its old one, if there was one
+        # so an edge that was added more often than removed did not exist before the first change
+        # example: 1 and 2 are not linked, the first constraint adds version a, the second one replaces a by version b
+        #   added: a and b, removed: a, so there was no edge before, and a must not be put back
+        # example: 1 and 2 are linked by version a, which is replaced by b and then by c
+        #   added: b and c, removed: a and b, so a has to be put back
+        add_counts: Counter = Counter( edge[ :2 ] for edge in edge_add_lst )
+        remove_counts: Counter = Counter( edge[ :2 ] for edge in edge_remove_lst )
+
         # remove added edges
         graph.remove_edges_from( reversed( edge_add_lst ) )
-        # add removed edges
-        graph.add_edges_from( reversed( edge_remove_lst ) )
+        # put back the old versions, the oldest one last so that it is the one that stays
+        graph.add_edges_from(
+                edge for edge in reversed( edge_remove_lst ) if add_counts[ edge[ :2 ] ] <= remove_counts[ edge[ :2 ] ]
+        )
         # remove added nodes
         graph.remove_nodes_from( node_add_lst )
 
         print( [ *self.min_stn.edges ] )
         return
 
-
-
-    # performs path consistency algorithm on minimal STN after adding single edge
-    # returns tuple (success_flag, edge_add_lst, edge_remove_lst)
-    # success is achieved if no inconsistent edge triple is found
-    # edge_add_lst: all edges that were added before return
-    # edge_remove_lst: all edges that were removed before return
+    # add one edge to the minimal STN and tighten all other bounds that follow from it
+    #
+    # an edge (x, y) holds the smallest and the largest value that x - y can have
+    # the network is minimal if these bounds are exact: every value between them really is possible
+    # for that, no path may be stricter than the edge it goes around
+    # so for all i, j and k, the edge between i and k allows nothing that the path i -> j -> k rules out
+    #
+    # example: a move from 0 to 1 takes between 2 and 3, one from 1 to 2 takes between 1 and 4
+    #   so 1 - 0 is 2 to 3, 2 - 1 is 1 to 4, and therefore 2 - 0 is 3 to 7
+    #   now an edge is added that says 2 - 0 is at most 4
+    #   2 - 0 becomes 3 to 4, which is the changed edge to follow up
+    #   2 - 1 = (2 - 0) - (1 - 0) is then at most 4 - 2 = 2, so it becomes 1 to 2
+    #   1 - 0 = (2 - 0) - (2 - 1) is still 2 to 3, so nothing changes there
+    #   following up 2 - 1 changes nothing else, so the network is minimal again
+    #
+    # why the result is right:
+    #   nothing possible is ruled out: every new bound follows from two edges that have to hold, or from the time range
+    #   so if no value is left for an edge, the new edge really contradicts the network
+    #   nothing is missed: before the call no path was stricter than the edge it goes around
+    #   that can only change for paths that use a changed edge, and all of those are checked before the function ends
+    #   if no path is stricter than the edge it goes around, all bounds are exact (known result for simple temporal
+    #   networks by Dechter, Meiri and Pearl, 1991)
+    #   it ends, because bounds are integers that only ever get closer together
+    #
+    # parameters:
+    #   new_edge: edge to add, lexicographically ordered as get_formatted_edge returns it
+    # returns: tuple (success_flag, edge_add_lst, edge_remove_lst)
+    #   success_flag: False if the edge contradicts the network, the caller then has to undo the changes made so far
+    #   edge_add_lst: new version of every edge that was changed or added
+    #   edge_remove_lst: version from before the call of every edge that was changed
+    # assumptions: the network was minimal before, which is the case if it was only changed with this function
+    # limitations: does not undo anything itself, use restore_graph
     def path_consistency( self, new_edge: NetEdgeInput
                           ) -> Tuple[ bool, List[ NetEdgeInput ], List[ NetEdgeInput ] ]:
-        intersect_edges = self.intersect_edges
         find_edge = self.find_edge
-        consistency_check = self.consistency_check
-        standardize_edge = self.standardize_edge
-        min_stn = self.min_stn
-        edge_add_lst: List[ NetEdgeInput ] = [ ]
-        edge_remove_lst: List[ NetEdgeInput ] = [ ]
-        # if there is an existing edge parallel to new_edge terminate early with success
-        # if new_edge is no stricter than the existing edge
-        # check for edge in minimal STN, may need to get reverse edge and flip it
-        existing_edge = find_edge( *new_edge[ :2 ] )
-        if existing_edge is not None:
-            updated_edge = intersect_edges( new_edge, existing_edge )
-            # edge does not increase constraints
-            if updated_edge == existing_edge:
-                return (True, [], [])
-            # edge is unsatisfiable
-            if updated_edge is None:
-                return (False, [], [])
-            # existing edge and mark in remove list
-            min_stn.remove_edge( *updated_edge[ :2 ] )
-            edge_remove_lst.append( existing_edge )
-        else:
-            updated_edge = new_edge
-        # add updated_edge and mark in add list
-        min_stn.add_edges_from( [updated_edge] )
-        edge_add_lst.append( updated_edge )
-        # iterate over all node triplets (i,j,k) such that i < k, i != j, j != k
-        nodes: List[ int ] = [ *min_stn.nodes ]
-        for j in sorted( nodes ):
-            for i in sorted( filter( lambda x: x != j, nodes ) ):
-                for k in sorted( filter( lambda x: x > i and x != j, nodes ) ):
-                    # get each edge
-                    # tail - tail, composing
-                    edge_ij = find_edge( i, j )
-                    # head - head, composing
-                    edge_jk = find_edge( j, k )
-                    # tail - head, intersecting
-                    edge_ik = find_edge( i, k )
-                    # if either composing edge is missing skip triplet
-                    if edge_ij is None or edge_jk is None:
-                        continue
-                    # perform consistency check on triplet
-                    updated_edge_ik = consistency_check( edge_ij, edge_jk, edge_ik )
-                    # edge is inconsistent, terminate with failure
-                    t_range = abs(self.t_max - self.t_min)
-                    if updated_edge_ik is None or abs(updated_edge_ik[2]["min_delta_t"]) > t_range:
-                        return (False, edge_add_lst, edge_remove_lst)
-                    # edge does not constrict, do nothing
-                    elif updated_edge_ik == edge_ik:
-                        continue
-                    # edge has constricted, add old edge to remove list, and new edge list to add list
-                    else:
-                        updated_edge_ik: NetEdgeInput
-                        standardized_updated_edge_ik = standardize_edge(updated_edge_ik)
-                        if edge_ik is not None:
-                            standardized_edge_ik = standardize_edge(edge_ik)
-                            edge_remove_lst.append( standardized_edge_ik )
-                        min_stn.add_edges_from([standardized_updated_edge_ik])
-                        edge_add_lst.append(standardized_updated_edge_ik)
-        return (True, edge_add_lst, edge_remove_lst)
+        min_stn: Graph = self.min_stn
 
-    # return edge if one exists between node_0 and node_1
-    # interval is oriented node_0 -> node_1
+        # STEP 1: put the new edge into the network
+        # if there is already an edge between the same time points, both have to hold
+        existing_edge: Optional[ NetEdgeInput ] = find_edge( *new_edge[ :2 ] )
+        updated_edge: Optional[ NetEdgeInput ] = new_edge
+        if existing_edge is not None:
+            updated_edge = self.intersect_edges( new_edge, existing_edge )
+            # the new edge is no stricter than the existing one, so nothing changes
+            if updated_edge == existing_edge:
+                return (True, [ ], [ ])
+            # the edges contradict each other, and nothing was changed yet that would have to be undone
+            if updated_edge is None:
+                return (False, [ ], [ ])
+        # replaces the bounds if there is an edge already
+        min_stn.add_edges_from( [ updated_edge ] )
+
+        # version from before the call of every edge that was changed, None if there was none
+        # an edge can change more than once, but only the first version is needed to undo everything
+        old_edges: Dict[ Tuple[ int, int ], Optional[ NetEdgeInput ] ] = { updated_edge[ :2 ]: existing_edge }
+
+        # STEP 2: follow up every edge that changed, until no path is stricter than the edge it goes around
+        # edges that changed and were not followed up yet, as lexicographically ordered pairs of time points
+        # the order does not matter for the result, only for how many edges change more than once
+        changed_pairs: List[ Tuple[ int, int ] ] = [ updated_edge[ :2 ] ]
+        success_flag: bool = True
+
+        while changed_pairs and success_flag:
+            # if this edge changes again later, it is put back into the list and followed up again
+            pair: Tuple[ int, int ] = changed_pairs.pop()
+
+            # the changed edge is the first step of a path to a third time point k, and it can be walked both ways
+            # for the pair (x, y) these are the paths x -> y -> k and y -> x -> k
+            # paths that have the changed edge as their last step are the same ones backwards, so they are covered too
+            for i, j in (pair, pair[ ::-1 ]):
+                # stays the same during the loop over k, which only changes edges between i and k
+                edge_ij: NetEdgeInput = find_edge( i, j )
+
+                # only time points linked to j can be reached over j
+                for k in [ *min_stn.neighbors( j ) ]:
+                    # the way back to i is not a path to a third time point
+                    if k == i:
+                        continue
+
+                    # compare the path i -> j -> k with the edge it goes around, which is the one between i and k
+                    # there is no such edge yet if the new edge has just joined two separate parts of the network
+                    edge_ik: Optional[ NetEdgeInput ] = find_edge( i, k )
+                    # what is left for i - k if the path and the edge both have to hold
+                    # without an edge, only the path has to hold
+                    updated_edge_ik: Optional[ NetEdgeInput ] = self.consistency_check(
+                            edge_ij, find_edge( j, k ), edge_ik,
+                    )
+
+                    # case 1: the path rules out nothing that the edge still allows, so the edge stays as it is
+                    if updated_edge_ik == edge_ik and edge_ik is not None:
+                        continue
+
+                    # case 2: no value is left for i - k, so the new edge contradicts the network
+                    # without an edge between them, this shows in bounds that are the wrong way around
+                    # following up such bounds should fail as well, so checking them here only saves time
+                    if updated_edge_ik is None or (
+                            updated_edge_ik[ 2 ][ "max_delta_t" ] < updated_edge_ik[ 2 ][ "min_delta_t" ]):
+                        success_flag = False
+                        break
+
+                    # case 3: the path is stricter, or there was no edge, so the result becomes the edge between i and k
+                    # edges are stored with the smaller label first
+                    standardized_edge: NetEdgeInput = self.standardize_edge( updated_edge_ik )
+                    min_stn.add_edges_from( [ standardized_edge ] )
+                    changed_pair: Tuple[ int, int ] = standardized_edge[ :2 ]
+                    # remember the version from before the call, unless this edge has already changed during it
+                    if changed_pair not in old_edges:
+                        old_edges[ changed_pair ] = None if edge_ik is None else self.standardize_edge( edge_ik )
+                    # this edge can now make other paths stricter, so it has to be followed up as well
+                    # if it is still waiting in the list, it will be followed up with its newest bounds anyway
+                    if changed_pair not in changed_pairs:
+                        changed_pairs.append( changed_pair )
+
+                # the break above only leaves the loop over k, this one leaves the loop over both directions
+                # the while loop then ends because of success_flag
+                if not success_flag:
+                    break
+
+        # STEP 3: report what changed, so that it can be undone with restore_graph
+        # this is also needed after a failure, because some edges have already been changed by then
+        edge_add_lst: List[ NetEdgeInput ] = [ find_edge( *x ) for x in old_edges ]
+        # edges that did not exist before have no old version to put back
+        edge_remove_lst: List[ NetEdgeInput ] = [ x for x in old_edges.values() if x is not None ]
+        return (success_flag, edge_add_lst, edge_remove_lst)
+
+    # look up what is known about the difference between two time points
+    # edges are stored for one direction only, the smaller label first, so the bounds are turned around if needed
+    # example: if 1 - 2 is between -5 and -3, then 2 - 1 is between 3 and 5
+    # parameters:
+    #   node_0: first time point
+    #   node_1: second time point
+    # returns: edge (node_0, node_1, bounds of node_0 - node_1), None if the time points are not linked
+    # assumptions: none
+    # limitations: the bounds are a copy, changing them does not change the network
     def find_edge( self, node_0: int, node_1: int ) -> Union[NetEdgeInput,None]:
         min_stn = self.min_stn
         # see if edge exists
@@ -367,9 +449,15 @@ class TemporalNetwork:
             return None
         return (node_0, node_1, edge_dict_new)
 
-    # edge_ij, edge_jk, and edge_ik consistency check
-    # returns  intersect( compose( edge_ij, edge_jk ), edge_ik ) if result is not empty else None
-    # the intersection is empty if the resulting edge has max_delta_t < min_delta_t
+    # work out what is left for i - k, if both the path over j and the edge between i and k have to hold
+    # parameters:
+    #   edge_ij: edge from i to j, first half of the path
+    #   edge_jk: edge from j to k, second half of the path
+    #   edge_ik: what is known about i - k so far, None if i and k are not linked yet
+    # returns: edge from i to k with the bounds that are left, None if the path and edge_ik contradict each other
+    # assumptions: none
+    # limitations: if edge_ik is None, a contradiction with the time range is not reported as None
+    #   the smallest value of the returned edge is then larger than its largest value
     def consistency_check( self, edge_ij: NetEdgeInput, edge_jk: NetEdgeInput, edge_ik: Union[NetEdgeInput,None]
                            ) -> Union[None,NetEdgeInput]:
         composed_edge = self.compose_edges(edge_ij,edge_jk)
@@ -380,8 +468,16 @@ class TemporalNetwork:
             intersected_edge = composed_edge
         return intersected_edge
 
-    # given edge (i,j) and edge (j,k) gives composed edge (i,k)
-    # adds minimum and maximum delta t's
+    # work out what a path over j says about the difference between i and k
+    # since i - k = (i - j) + (j - k), the smallest values add up, and so do the largest ones
+    # example: if i - j is between 2 and 3, and j - k is between 1 and 4, then i - k is between 3 and 7
+    # parameters:
+    #   edge_ij: edge from i to j
+    #   edge_jk: edge from j to k
+    # returns: edge from i to k, limited to the time range because no two time points can be further apart
+    # assumptions: none
+    # limitations: raises ValueError if the edges do not share j
+    #   if the path alone is longer than the range, the smallest value is larger than the largest one
     def compose_edges( self, edge_ij: NetEdgeInput, edge_jk: NetEdgeInput ) -> NetEdgeInput:
         t_range = self.t_max - self.t_min
         # can only compose edges if they are connected as such
@@ -393,10 +489,15 @@ class TemporalNetwork:
         }
         return (edge_ij[ 0 ], edge_jk[ 1 ], edge_ik_dict)
 
-    # given 2 parallel edges get intersection
-    # edge_ij intersect edge_ij' has max min_delta_t and the min max_delta_t
-    # raises error if edges are not parallel
-    # returns none if edges are parallel without overlap
+    # work out which differences two edges between the same time points both allow
+    # example: between 2 and 6, and between 4 and 9, leaves between 4 and 6
+    # parameters:
+    #   edge: first edge
+    #   edge_prime: second edge, between the same time points in the same direction
+    # returns: edge with the larger of the smallest values and the smaller of the largest ones
+    #   None if the edges have no value in common
+    # assumptions: the second time point is the same in both edges
+    # limitations: raises ValueError if the first time point differs
     def intersect_edges( self, edge: NetEdgeInput, edge_prime: NetEdgeInput ) -> Union[NetEdgeInput,None]:
         # can only intersect edges between the same nodes
         if edge[ 0 ] != edge_prime[ 0 ]:
