@@ -884,13 +884,31 @@ def test_plan_repair_deadline_too_close():
             ]
             # the agent is still where the failed move started
             observation_lst = [ ("at", old_loc, True), ("at", expected_loc, False) ]
+            old_schedule, old_plan = { **planner.schedule_dict }, [ *planner.sol_plan ]
             repaired_plan = planner.plan_repair( current_time, observation_lst )
             if deadline < earliest_arrival:
                 assert repaired_plan is None
-                # the times of the old plan are gone, so it cannot be mistaken for a repaired one
-                assert planner.schedule_dict is None and planner.sol_plan == [ ]
+                # a failed repair puts the old plan back
+                assert planner.schedule_dict == old_schedule and planner.sol_plan == old_plan
             else:
                 assert_valid_repair( planner, repaired_plan, value_chronicle, goal_lst, current_time )
+
+
+# a failed repair leaves the old plan as it was, so the repair can be tried again with the missing observation
+# parameters: none
+# returns: None
+# assumptions: the old plan moves from 0 to 1 at t=1, and this move fails
+# limitations: only one goal and one button
+def test_plan_repair_again_after_none():
+    connections = [ (0, 1), (1, 0), (1, 2), (2, 1), (2, 3), (3, 2) ]
+    planner, value_chronicle = plan_trip( connections, [ (2, 3) ], 3, open_time=10, deadline=12 )
+    nodes = planner.sol_tree.nodes
+    goal_lst = [ nodes[ x ][ "info" ] for x in planner.sol_tree.successors( 0 ) if nodes[ x ][ "type" ] == "G" ]
+    # without the second observation the agent seems to be at 0 and 1 at once, so it cannot move
+    assert planner.plan_repair( 2, [ ("at", 0, True) ] ) is None
+    assert planner.value_chronicle is value_chronicle
+    repaired_plan = planner.plan_repair( 2, [ ("at", 0, True), ("at", 1, False) ] )
+    assert_valid_repair( planner, repaired_plan, value_chronicle, goal_lst, 2 )
 
 
 # the subtree of an input goal and everything it added to the chronicle, to compare before and after a repair

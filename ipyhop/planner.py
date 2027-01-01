@@ -10,7 +10,7 @@ from __future__ import division, division, print_function, print_function
 import keyword
 import re
 from copy import deepcopy
-from typing import Dict, Hashable, Iterator, List, Optional, Set, Tuple, Union, cast
+from typing import Any, Dict, Hashable, Iterator, List, Optional, Set, Tuple, Union, cast
 
 from networkx import DiGraph, ancestors, bfs_successors, descendants, dfs_preorder_nodes, dfs_successors, is_tree, \
     neighbors
@@ -577,6 +577,71 @@ class IPyHOP(object):
                     break
 
     # ******************************        Class Method Declaration        ****************************************** #
+    # copy everything that a repair changes, so that the plan can be put back if the repair fails
+    # backtracking cannot do this, because a repair also removes things from the middle of the plan
+    # parameters: none
+    # returns: attribute names with copies of their values, separately for the planner ("planner"), the value chronicle
+    #   ("value_chronicle") and the temporal network ("temporal_network"), for _restore_plan
+    # assumptions: the last call of plan() or plan_repair() found a temporal plan
+    # limitations: generators cannot be copied, so the search that found the plan cannot be continued from the copy
+    #   id_counter and the counts of iterations and expansions are left out, so node ids are never reused
+    def _save_plan( self ) -> Dict[ str, Dict[ str, Any ] ]:
+        value_chronicle: ValueChronicle = self.value_chronicle
+        stn: TemporalNetwork = value_chronicle.temporal_network
+
+        # the tree copies the dict of each node, but not the lists in it, and the search changes some of them in place
+        sol_tree: DiGraph = self.sol_tree.copy()
+        for node in sol_tree.nodes.values():
+            for name, value in node.items():
+                if name in { "next_node_id_iter", "selected_method_instances" }:
+                    node[ name ] = None
+                elif isinstance( value, list ):
+                    node[ name ] = [ *value ]
+
+        # assertions and their node ids are stored as one list for each predicate
+        def copy_lists( lst_dict: Dict[ str, List ] ) -> Dict[ str, List ]:
+            return { predicate: [ *lst ] for predicate, lst in lst_dict.items() }
+
+        return {
+            "planner": {
+                "sol_tree": sol_tree,
+                "state": self.state.copy(),
+                "sol_plan": [ *self.sol_plan ],
+                "schedule_dict": { **self.schedule_dict },
+                "change_node_ids": copy_lists( self.change_node_ids ),
+                "persistence_node_ids": copy_lists( self.persistence_node_ids ),
+                "constraint_node_ids": [ *self.constraint_node_ids ],
+                "node_id_visit_order": [ *self.node_id_visit_order ],
+            },
+            "value_chronicle": {
+                "changes": copy_lists( value_chronicle.changes ),
+                "persistences": copy_lists( value_chronicle.persistences ),
+            },
+            "temporal_network": {
+                "min_stn": stn.min_stn.copy(),
+                "constraint_lst": [ *stn.constraint_lst ],
+                "last_time_point_label": stn.last_time_point_label,
+            },
+        }
+
+    # ******************************        Class Method Declaration        ****************************************** #
+    # put back a plan that was copied by _save_plan, in the same value chronicle object
+    # parameters:
+    #   saved_plan: result of _save_plan
+    # returns: None
+    # assumptions: saved_plan is from this planner, and plan() was not called since
+    # limitations: a saved plan can only be restored once, because it is put back without copying it again
+    #   the solution tree is a new object afterwards, so older references to it or its nodes are out of date
+    def _restore_plan( self, saved_plan: Dict[ str, Dict[ str, Any ] ] ):
+        for owner, part in (
+                (self, "planner"),
+                (self.value_chronicle, "value_chronicle"),
+                (self.value_chronicle.temporal_network, "temporal_network"),
+        ):
+            for name, value in saved_plan[ part ].items():
+                setattr( owner, name, value )
+
+    # ******************************        Class Method Declaration        ****************************************** #
     # repair the last temporal plan after something unexpected was observed, with a single repair iteration
     # undoes what is below the broken nodes, keeps all other choices, and searches for new decompositions
     # parameters:
@@ -588,9 +653,13 @@ class IPyHOP(object):
     #   .claude/repair_classes.md
     # assumptions: those of _prepare_repair
     # limitations: does not move up in the tree if the search fails
-    #   the old plan is lost if no repair is found, otherwise the repaired plan can be repaired again
+    #   if no repair is found, the old plan is restored without the observations, although it does not fit them
+    #   the next call then has to include these observations again, if they still hold
     #   the search is not bounded, so a problem without a repair can take very long
     def plan_repair( self, current_time: int, observation_lst: List[ Tuple ] ) -> Optional[ List[ Tuple ] ]:
+        if self.schedule_dict is None:
+            raise ValueError( "There is no temporal plan to repair" )
+        saved_plan: Dict[ str, Dict[ str, Any ] ] = self._save_plan()
         broken_ids: Set[ int ] = self._prepare_repair( current_time, observation_lst )
         nodes = self.sol_tree.nodes
 
@@ -613,9 +682,8 @@ class IPyHOP(object):
                 self.iterations += self._planning( 0 )
 
             if nodes[ 0 ][ "status" ] == "O":
-                # the times of the old plan must not be mistaken for those of a repaired one
-                self.schedule_dict = None
-                self.sol_plan = [ ]
+                # a failed repair leaves the old plan as it was, so the caller can try again with other observations
+                self._restore_plan( saved_plan )
                 return None
 
         # kept actions can run at other times than before, so all times are worked out again
